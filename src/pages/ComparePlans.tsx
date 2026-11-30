@@ -12,6 +12,7 @@ import {
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 import type { SessionPlan, Structure } from '@/lib/dicom/types';
 import { calculatePlanMetrics } from '@/lib/dicom/metrics';
+import { projectTargetToBEV, structureDistanceToIsocenter } from '@/lib/dicom/conformality';
 import { ConformalityPanel } from '@/components/viewer';
 import { useThresholdConfig } from '@/contexts/ThresholdConfigContext';
 import { BUILTIN_PRESETS } from '@/lib/threshold-definitions';
@@ -20,12 +21,14 @@ import {
   ComparisonHeader,
   MetricsDiffTable,
   BeamComparisonTable,
+  BeamPairSelector,
+  useBeamPairShortcuts,
   CPComparisonViewer,
   ComparisonMUChart,
   ComparisonDeliveryChart,
   ComparisonPolarChart,
 } from '@/components/comparison';
-import { matchBeams } from '@/lib/comparison/beam-matcher';
+import { matchBeams, stepBeamPairIndex } from '@/lib/comparison/beam-matcher';
 import { generateComparePDF, type PDFChartRef } from '@/lib/pdf-report';
 import { matchMachineToPreset, loadMachineMappings, loadAutoSelectEnabled, getAllPresetIds } from '@/lib/machine-mapping';
 import { toast } from 'sonner';
@@ -77,21 +80,22 @@ export default function ComparePlans() {
   }, [bothLoaded, planA, planB]);
 
   const selectedBeams = useMemo(() => {
-    if (!bothLoaded || !beamMatches || beamMatches.matches.length === 0) return null;
-    const match = beamMatches.matches[selectedBeamMatch];
-    if (!match) return null;
+    if (!bothLoaded || !beamMatches || beamMatches.pairs.length === 0) return null;
+    const entry = beamMatches.pairs[selectedBeamMatch] ?? beamMatches.pairs[0];
+    if (!entry) return null;
     return {
-      beamA: planA.plan.beams[match.indexA],
-      beamB: planB.plan.beams[match.indexB],
+      beamA: entry.indexA !== null ? planA.plan.beams[entry.indexA] ?? null : null,
+      beamB: entry.indexB !== null ? planB.plan.beams[entry.indexB] ?? null : null,
     };
   }, [bothLoaded, planA, planB, beamMatches, selectedBeamMatch]);
 
-  // Synced-mode navigation is clamped to the shorter beam
+  // Synced-mode navigation is clamped to the shorter beam (or the present beam when unmatched)
   const cpTotalA = useMemo(() => {
     if (!selectedBeams) return 0;
-    const a = selectedBeams.beamA.controlPoints.length;
-    const b = selectedBeams.beamB.controlPoints.length;
-    return independentNav ? a : Math.min(a, b);
+    const a = selectedBeams.beamA?.controlPoints.length ?? 0;
+    const b = selectedBeams.beamB?.controlPoints.length ?? 0;
+    if (a > 0 && b > 0) return independentNav ? a : Math.min(a, b);
+    return Math.max(a, b);
   }, [selectedBeams, independentNav]);
 
   const stopCPPlayback = useCallback(() => setIsPlaying(false), []);
@@ -101,12 +105,69 @@ export default function ComparePlans() {
     setIsPlaying((prev) => !prev);
   }, [currentCPIndex, cpTotalA]);
 
+  const handleStepCP = useCallback(
+    (delta: number) => {
+      if (cpTotalA <= 0) return;
+      setCurrentCPIndex((prev) => Math.max(0, Math.min(cpTotalA - 1, prev + delta)));
+    },
+    [cpTotalA]
+  );
 
   const handleBeamMatchSelect = useCallback((index: number) => {
     setSelectedBeamMatch(index);
     setCurrentCPIndex(0);
     setCpIndexB(0);
   }, []);
+
+  const pairCount = beamMatches?.pairs.length ?? 0;
+  const handleComparisonKeyDown = useBeamPairShortcuts(
+    useMemo(
+      () => ({
+        prevBeam: () => handleBeamMatchSelect(stepBeamPairIndex(selectedBeamMatch, -1, pairCount)),
+        nextBeam: () => handleBeamMatchSelect(stepBeamPairIndex(selectedBeamMatch, 1, pairCount)),
+        stepCP: handleStepCP,
+        togglePlay: handleCPPlayToggle,
+      }),
+      [handleBeamMatchSelect, selectedBeamMatch, pairCount, handleStepCP, handleCPPlayToggle]
+    )
+  );
+
+  // Project loaded target ROI onto each plan's BEV relative to its own isocentre and SAD
+  const { targetOutlineA, targetOutlineB, offTargetDistanceA, offTargetDistanceB } = useMemo(() => {
+    if (!targetStructure || !selectedBeams) {
+      return {
+        targetOutlineA: undefined,
+        targetOutlineB: undefined,
+        offTargetDistanceA: null,
+        offTargetDistanceB: null,
+      };
+    }
+    const { beamA, beamB } = selectedBeams;
+    const hasBoth = Boolean(beamA && beamB);
+    const maxA = beamA?.controlPoints.length ?? 0;
+    const maxB = beamB?.controlPoints.length ?? 0;
+    const syncedMax = hasBoth ? Math.min(maxA, maxB) : Math.max(maxA, maxB);
+    const useIndep = hasBoth && independentNav;
+
+    const idxA = maxA > 0 ? Math.min(currentCPIndex, (useIndep ? maxA : syncedMax) - 1) : 0;
+    const idxB =
+      maxB > 0
+        ? Math.min(useIndep ? cpIndexB : currentCPIndex, (useIndep ? maxB : syncedMax) - 1)
+        : 0;
+    const cpA = beamA?.controlPoints[idxA];
+    const cpB = beamB?.controlPoints[idxB];
+    const isoA = cpA?.isocenterPosition ?? beamA?.controlPoints[0]?.isocenterPosition ?? null;
+    const isoB = cpB?.isocenterPosition ?? beamB?.controlPoints[0]?.isocenterPosition ?? null;
+
+    return {
+      targetOutlineA:
+        beamA && cpA ? projectTargetToBEV(targetStructure, cpA, beamA.sourceAxisDistance) : undefined,
+      targetOutlineB:
+        beamB && cpB ? projectTargetToBEV(targetStructure, cpB, beamB.sourceAxisDistance) : undefined,
+      offTargetDistanceA: beamA ? structureDistanceToIsocenter(targetStructure, isoA) : null,
+      offTargetDistanceB: beamB ? structureDistanceToIsocenter(targetStructure, isoB) : null,
+    };
+  }, [targetStructure, selectedBeams, independentNav, currentCPIndex, cpIndexB]);
 
   const handleIndependentNavChange = useCallback((value: boolean) => {
     setIndependentNav(value);
@@ -118,6 +179,7 @@ export default function ComparePlans() {
   useEffect(() => {
     if (!gantrySync || !independentNav || !selectedBeams) return;
     const { beamA, beamB } = selectedBeams;
+    if (!beamA || !beamB) return;
     const cpA = beamA.controlPoints[currentCPIndex];
     if (!cpA) return;
     const targetAngle = cpA.gantryAngle;
@@ -279,7 +341,12 @@ export default function ComparePlans() {
           onTargetChange={handleTargetChange}
           description="Optional: load one RTSTRUCT and pick a target ROI to compute conformality metrics (TCOV, ATR, MARG) for both plans."
           className="max-w-xl"
-          isocenter={planA?.plan.beams[0]?.controlPoints[0]?.isocenterPosition ?? null}
+          isocenter={
+            selectedBeams?.beamA?.controlPoints[0]?.isocenterPosition ??
+            planA?.plan.beams[0]?.controlPoints[0]?.isocenterPosition ??
+            planB?.plan.beams[0]?.controlPoints[0]?.isocenterPosition ??
+            null
+          }
         />
 
 
@@ -293,7 +360,7 @@ export default function ComparePlans() {
             togglePlay={handleCPPlayToggle}
             onPlaybackEnd={stopCPPlayback}
             secondary={
-              independentNav && selectedBeams
+              independentNav && selectedBeams?.beamA && selectedBeams?.beamB
                 ? {
                     index: cpIndexB,
                     totalPoints: selectedBeams.beamB.controlPoints.length,
@@ -303,7 +370,12 @@ export default function ComparePlans() {
                 : undefined
             }
           >
-          <div className="grid gap-6 lg:grid-cols-2" ref={compareContentRef}>
+          <div
+            className="grid gap-6 lg:grid-cols-2 focus:outline-none"
+            ref={compareContentRef}
+            tabIndex={0}
+            onKeyDown={handleComparisonKeyDown}
+          >
             {/* Left Column */}
             <div className="space-y-6">
               <MetricsDiffTable
@@ -322,6 +394,15 @@ export default function ComparePlans() {
 
             {/* Right Column */}
             <div className="space-y-6">
+              {beamMatches && beamMatches.pairs.length > 0 && (
+                <BeamPairSelector
+                  entries={beamMatches.pairs}
+                  beamsA={planA.plan.beams}
+                  beamsB={planB.plan.beams}
+                  selectedIndex={selectedBeamMatch}
+                  onSelect={handleBeamMatchSelect}
+                />
+              )}
               {selectedBeams && (
                 <>
                   <CPComparisonViewer
@@ -335,6 +416,11 @@ export default function ComparePlans() {
                     onCPIndexBChange={setCpIndexB}
                     gantrySync={gantrySync}
                     onGantrySyncChange={setGantrySync}
+                    targetOutlineA={targetOutlineA}
+                    targetOutlineB={targetOutlineB}
+                    targetLabel={targetStructure?.name}
+                    offTargetDistanceA={offTargetDistanceA}
+                    offTargetDistanceB={offTargetDistanceB}
                   />
                   
                    {/* Comparison Charts */}
@@ -342,12 +428,20 @@ export default function ComparePlans() {
                    <ComparisonMUChart
                     beamA={selectedBeams.beamA}
                     beamB={selectedBeams.beamB}
-                    muA={planA.metrics.beamMetrics.find(
-                      (m) => m.beamNumber === selectedBeams.beamA.beamNumber
-                    )?.beamMU ?? 0}
-                    muB={planB.metrics.beamMetrics.find(
-                      (m) => m.beamNumber === selectedBeams.beamB.beamNumber
-                    )?.beamMU ?? 0}
+                    muA={
+                      selectedBeams.beamA
+                        ? (planA.metrics.beamMetrics.find(
+                            (m) => m.beamNumber === selectedBeams.beamA!.beamNumber
+                          )?.beamMU ?? 0)
+                        : 0
+                    }
+                    muB={
+                      selectedBeams.beamB
+                        ? (planB.metrics.beamMetrics.find(
+                            (m) => m.beamNumber === selectedBeams.beamB!.beamNumber
+                          )?.beamMU ?? 0)
+                        : 0
+                    }
                     currentCPIndex={currentCPIndex}
                     cpIndexB={independentNav ? cpIndexB : undefined}
                    />
@@ -356,12 +450,20 @@ export default function ComparePlans() {
                   <ComparisonDeliveryChart
                     beamA={selectedBeams.beamA}
                     beamB={selectedBeams.beamB}
-                    metricsA={planA.metrics.beamMetrics.find(
-                      (m) => m.beamNumber === selectedBeams.beamA.beamNumber
-                    )!}
-                    metricsB={planB.metrics.beamMetrics.find(
-                      (m) => m.beamNumber === selectedBeams.beamB.beamNumber
-                    )!}
+                    metricsA={
+                      selectedBeams.beamA
+                        ? planA.metrics.beamMetrics.find(
+                            (m) => m.beamNumber === selectedBeams.beamA!.beamNumber
+                          )
+                        : undefined
+                    }
+                    metricsB={
+                      selectedBeams.beamB
+                        ? planB.metrics.beamMetrics.find(
+                            (m) => m.beamNumber === selectedBeams.beamB!.beamNumber
+                          )
+                        : undefined
+                    }
                     currentCPIndex={currentCPIndex}
                     cpIndexB={independentNav ? cpIndexB : undefined}
                   />
@@ -371,14 +473,18 @@ export default function ComparePlans() {
                     beamA={selectedBeams.beamA}
                     beamB={selectedBeams.beamB}
                     controlPointMetricsA={
-                      planA.metrics.beamMetrics.find(
-                        (m) => m.beamNumber === selectedBeams.beamA.beamNumber
-                      )?.controlPointMetrics ?? []
+                      selectedBeams.beamA
+                        ? (planA.metrics.beamMetrics.find(
+                            (m) => m.beamNumber === selectedBeams.beamA!.beamNumber
+                          )?.controlPointMetrics ?? [])
+                        : []
                     }
                     controlPointMetricsB={
-                      planB.metrics.beamMetrics.find(
-                        (m) => m.beamNumber === selectedBeams.beamB.beamNumber
-                      )?.controlPointMetrics ?? []
+                      selectedBeams.beamB
+                        ? (planB.metrics.beamMetrics.find(
+                            (m) => m.beamNumber === selectedBeams.beamB!.beamNumber
+                          )?.controlPointMetrics ?? [])
+                        : []
                     }
                     machineParams={deliveryParams}
                   />

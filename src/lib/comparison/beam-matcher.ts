@@ -7,10 +7,121 @@ export interface BeamMatch {
   confidence: number;
 }
 
+export interface BeamPairEntry {
+  /** Index in Plan A beams, or null when only present in Plan B. */
+  indexA: number | null;
+  /** Index in Plan B beams, or null when only present in Plan A. */
+  indexB: number | null;
+  matchType: BeamMatch['matchType'] | 'onlyA' | 'onlyB';
+  confidence: number;
+}
+
 export interface MatchResult {
   matches: BeamMatch[];
   unmatchedA: number[];
   unmatchedB: number[];
+  /** Unified ordered list of matched pairs followed by Plan-A-only and Plan-B-only entries. */
+  pairs: BeamPairEntry[];
+}
+
+export function buildBeamPairs(
+  matches: BeamMatch[],
+  unmatchedA: number[],
+  unmatchedB: number[]
+): BeamPairEntry[] {
+  return [
+    ...matches.map((m) => ({
+      indexA: m.indexA,
+      indexB: m.indexB,
+      matchType: m.matchType,
+      confidence: m.confidence,
+    })),
+    ...unmatchedA.map((idx) => ({
+      indexA: idx,
+      indexB: null,
+      matchType: 'onlyA' as const,
+      confidence: 0,
+    })),
+    ...unmatchedB.map((idx) => ({
+      indexA: null,
+      indexB: idx,
+      matchType: 'onlyB' as const,
+      confidence: 0,
+    })),
+  ];
+}
+
+/** Wrap-around beam pair navigation index. */
+export function stepBeamPairIndex(current: number, delta: number, total: number): number {
+  if (total <= 0) return 0;
+  return (((current + delta) % total) + total) % total;
+}
+
+export type BeamModality = 'VMAT' | 'IMRT' | 'Static';
+
+export function getBeamModality(beam: Beam): BeamModality {
+  if (beam.isArc) return 'VMAT';
+  if (beam.controlPoints.length > 2 || beam.beamType === 'DYNAMIC') return 'IMRT';
+  return 'Static';
+}
+
+export function formatBeamGantry(beam: Beam): string {
+  const start = Math.round(beam.gantryAngleStart);
+  if (beam.isArc) {
+    const end = Math.round(beam.gantryAngleEnd);
+    return `${start}°→${end}°`;
+  }
+  return `G ${start}°`;
+}
+
+export interface BeamPairDescription {
+  label: string;
+  modality: string;
+  gantrySummary: string;
+  cpSummary: string;
+  onlyIn: 'A' | 'B' | null;
+}
+
+export function describeBeamPair(
+  entry: BeamPairEntry,
+  beamsA: Beam[],
+  beamsB: Beam[]
+): BeamPairDescription {
+  const beamA = entry.indexA !== null ? beamsA[entry.indexA] ?? null : null;
+  const beamB = entry.indexB !== null ? beamsB[entry.indexB] ?? null : null;
+
+  if (beamA && beamB) {
+    const modA = getBeamModality(beamA);
+    const modB = getBeamModality(beamB);
+    const modality = modA === modB ? modA : `${modA} / ${modB}`;
+    const gA = formatBeamGantry(beamA);
+    const gB = formatBeamGantry(beamB);
+    const gantrySummary = gA === gB ? gA : `${gA} / ${gB}`;
+    const cpA = beamA.numberOfControlPoints;
+    const cpB = beamB.numberOfControlPoints;
+    const cpSummary = cpA === cpB ? `${cpA} CPs` : `${cpA}/${cpB} CPs`;
+    const nameA = beamA.isArc ? beamA.beamName : `${beamA.beamName} (${gA})`;
+    return {
+      label: `${nameA} ↔ ${beamB.beamName}`,
+      modality,
+      gantrySummary,
+      cpSummary,
+      onlyIn: null,
+    };
+  }
+
+  const active = beamA ?? beamB;
+  const side: 'A' | 'B' = beamA ? 'A' : 'B';
+  if (!active) {
+    return { label: '—', modality: '', gantrySummary: '', cpSummary: '', onlyIn: null };
+  }
+  return {
+    label: `${active.beamName} (only in Plan ${side})`,
+    modality: getBeamModality(active),
+    gantrySummary: formatBeamGantry(active),
+    cpSummary: `${active.numberOfControlPoints} CPs`,
+    onlyIn: side,
+  };
 }
 
 /**
@@ -136,7 +247,12 @@ export function matchBeams(
   // Sort matches by indexA for consistent ordering
   matches.sort((a, b) => a.indexA - b.indexA);
 
-  return { matches, unmatchedA, unmatchedB };
+  return {
+    matches,
+    unmatchedA,
+    unmatchedB,
+    pairs: buildBeamPairs(matches, unmatchedA, unmatchedB),
+  };
 }
 
 /**
@@ -192,5 +308,10 @@ export function matchBeamMetrics(
 
   matches.sort((a, b) => a.indexA - b.indexA);
 
-  return { matches, unmatchedA, unmatchedB };
+  return {
+    matches,
+    unmatchedA,
+    unmatchedB,
+    pairs: buildBeamPairs(matches, unmatchedA, unmatchedB),
+  };
 }

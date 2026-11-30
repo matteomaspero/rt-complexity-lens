@@ -22,8 +22,8 @@ import { cn } from '@/lib/utils';
 import type { Beam } from '@/lib/dicom/types';
 
 interface ComparisonMUChartProps {
-  beamA: Beam;
-  beamB: Beam;
+  beamA: Beam | null;
+  beamB: Beam | null;
   muA: number;
   muB: number;
   currentCPIndex: number;
@@ -44,7 +44,9 @@ export function ComparisonMUChart({
   const focus_chartRef = useChartFocus();
   // Normalize control points to same x-axis (percentage of arc)
   const chartData = useMemo(() => {
-    const maxCPs = Math.max(beamA.controlPoints.length, beamB.controlPoints.length);
+    const lenA = beamA?.controlPoints.length ?? 0;
+    const lenB = beamB?.controlPoints.length ?? 0;
+    const maxCPs = Math.max(lenA, lenB);
     const data: Array<{
       index: number;
       percentComplete: number;
@@ -55,12 +57,12 @@ export function ComparisonMUChart({
     }> = [];
 
     for (let i = 0; i < maxCPs; i++) {
-      const cpA = beamA.controlPoints[i];
-      const cpB = beamB.controlPoints[i];
+      const cpA = beamA?.controlPoints[i];
+      const cpB = beamB?.controlPoints[i];
       
       data.push({
         index: i + 1,
-        percentComplete: (i / (maxCPs - 1)) * 100,
+        percentComplete: maxCPs > 1 ? (i / (maxCPs - 1)) * 100 : 0,
         muA: cpA ? cpA.cumulativeMetersetWeight * muA : null,
         muB: cpB ? cpB.cumulativeMetersetWeight * muB : null,
         gantryA: cpA ? cpA.gantryAngle : null,
@@ -71,8 +73,9 @@ export function ComparisonMUChart({
     return data;
   }, [beamA, beamB, muA, muB]);
 
-  const currentMU_A = chartData[currentCPIndex]?.muA ?? 0;
-  const currentMU_B = chartData[currentCPIndex]?.muB ?? 0;
+  const currentMU_A = beamA ? (chartData[currentCPIndex]?.muA ?? 0) : null;
+  const idxB = cpIndexB ?? currentCPIndex;
+  const currentMU_B = beamB ? (chartData[idxB]?.muB ?? 0) : null;
 
   return (
     <Card ref={chartRef} className={focus_chartRef.focusClassName}>
@@ -86,11 +89,11 @@ export function ComparisonMUChart({
         <div className="flex gap-4 text-xs">
           <span>
             <span className="text-[hsl(var(--chart-comparison-a))]">● Plan A:</span>{' '}
-            <span className="font-mono">{currentMU_A.toFixed(1)} MU</span>
+            <span className="font-mono">{currentMU_A !== null ? `${currentMU_A.toFixed(1)} MU` : '—'}</span>
           </span>
           <span>
             <span className="text-[hsl(var(--chart-comparison-b))]">● Plan B:</span>{' '}
-            <span className="font-mono">{currentMU_B.toFixed(1)} MU</span>
+            <span className="font-mono">{currentMU_B !== null ? `${currentMU_B.toFixed(1)} MU` : '—'}</span>
           </span>
         </div>
       </CardHeader>

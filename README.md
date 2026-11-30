@@ -335,8 +335,9 @@ if target:
 
 1. Navigate to **Compare** mode
 2. Upload Plan A and Plan B
-3. Review matched beams and metric differences
-4. Use synchronized CP scrubber to compare apertures
+3. Optionally upload an RTSTRUCT and pick a target ROI to display its BEV outline on both plans' MLC apertures (projected per plan isocentre, with a >30 mm off-target warning) and compute conformality metrics
+4. Jump between IMRT fields, VMAT arcs, and unmatched beams using the Beam / Arc switcher above the CP viewer, the Beam Comparison table, or `[` / `]` shortcuts (when focused; `←` / `→` step CPs, `Space` plays/pauses)
+5. Use the synchronized or independent CP scrubber to compare apertures
 
 ### Cohort Analysis
 

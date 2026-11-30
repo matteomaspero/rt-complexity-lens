@@ -8,16 +8,18 @@ import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Crosshair, Link2 } from 'lucide-react';
 import { MLCApertureViewer } from '@/components/viewer/MLCApertureViewer';
+import { OFF_TARGET_DISTANCE_MM } from '@/components/viewer/StructureSelector';
 import { MLCDifferenceViewer } from './MLCDifferenceViewer';
 import { FocusPanel } from '@/components/ui/focus-panel';
 
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip';
 import type { Beam, ControlPoint } from '@/lib/dicom/types';
+import type { MultiPolygon } from '@/lib/dicom/conformality';
 import { cn } from '@/lib/utils';
 
 interface CPComparisonViewerProps {
-  beamA: Beam;
-  beamB: Beam;
+  beamA: Beam | null;
+  beamB: Beam | null;
   currentCPIndex: number;
   onCPIndexChange: (index: number) => void;
   independentNav: boolean;
@@ -26,6 +28,14 @@ interface CPComparisonViewerProps {
   onCPIndexBChange: (index: number) => void;
   gantrySync: boolean;
   onGantrySyncChange: (value: boolean) => void;
+  /** Projected target silhouette in Plan A's BEV frame (mm at isocentre). */
+  targetOutlineA?: MultiPolygon;
+  /** Projected target silhouette in Plan B's BEV frame (mm at isocentre). */
+  targetOutlineB?: MultiPolygon;
+  targetLabel?: string;
+  /** Centroid-to-isocentre distance (mm) per plan, used for >30 mm off-target warning. */
+  offTargetDistanceA?: number | null;
+  offTargetDistanceB?: number | null;
 }
 
 function CPDetails({ cp, label }: { cp: ControlPoint; label: string }) {
@@ -58,25 +68,34 @@ export function CPComparisonViewer({
   onCPIndexBChange,
   gantrySync,
   onGantrySyncChange,
+  targetOutlineA,
+  targetOutlineB,
+  targetLabel,
+  offTargetDistanceA,
+  offTargetDistanceB,
 }: CPComparisonViewerProps) {
-  const maxCPsA = beamA.controlPoints.length;
-  const maxCPsB = beamB.controlPoints.length;
-  const minCPs = Math.min(maxCPsA, maxCPsB);
+  const hasBoth = Boolean(beamA && beamB);
+  const maxCPsA = beamA?.controlPoints.length ?? 0;
+  const maxCPsB = beamB?.controlPoints.length ?? 0;
+  const syncedMaxCPs = hasBoth ? Math.min(maxCPsA, maxCPsB) : Math.max(maxCPsA, maxCPsB);
+  const useIndependent = hasBoth && independentNav;
 
-  // In synced mode, clamp to min; in independent mode, each uses its own max
-  const safeIndexA = independentNav
-    ? Math.min(currentCPIndex, maxCPsA - 1)
-    : Math.min(currentCPIndex, minCPs - 1);
-  const safeIndexB = independentNav
-    ? Math.min(cpIndexB, maxCPsB - 1)
-    : Math.min(currentCPIndex, minCPs - 1);
+  // In synced mode, clamp to min (or the single present beam); in independent mode, each uses its own max
+  const safeIndexA =
+    maxCPsA > 0
+      ? Math.min(currentCPIndex, (useIndependent ? maxCPsA : syncedMaxCPs) - 1)
+      : 0;
+  const safeIndexB =
+    maxCPsB > 0
+      ? Math.min(useIndependent ? cpIndexB : currentCPIndex, (useIndependent ? maxCPsB : syncedMaxCPs) - 1)
+      : 0;
 
-  const cpA = beamA.controlPoints[safeIndexA];
-  const cpB = beamB.controlPoints[safeIndexB];
+  const cpA = beamA ? beamA.controlPoints[safeIndexA] : undefined;
+  const cpB = beamB ? beamB.controlPoints[safeIndexB] : undefined;
 
   // Find nearest CP in Plan B matching Plan A's current gantry angle
   const handleGantrySnap = useCallback(() => {
-    if (!cpA) return;
+    if (!cpA || !beamB || maxCPsB === 0) return;
     const targetAngle = cpA.gantryAngle;
     let bestIdx = 0;
     let bestDiff = Infinity;
@@ -90,13 +109,17 @@ export function CPComparisonViewer({
       }
     }
     onCPIndexBChange(bestIdx);
-  }, [cpA, beamB.controlPoints, maxCPsB, onCPIndexBChange]);
+  }, [cpA, beamB, maxCPsB, onCPIndexBChange]);
 
   // Calculate differences
   const gantryDiff = cpA && cpB ? Math.abs(cpA.gantryAngle - cpB.gantryAngle) : 0;
   const metersetDiff = cpA && cpB
     ? Math.abs(cpA.cumulativeMetersetWeight - cpB.cumulativeMetersetWeight) * 100
     : 0;
+  const showOffTargetA =
+    offTargetDistanceA != null && offTargetDistanceA > OFF_TARGET_DISTANCE_MM;
+  const showOffTargetB =
+    offTargetDistanceB != null && offTargetDistanceB > OFF_TARGET_DISTANCE_MM;
 
 
   return (
@@ -107,17 +130,19 @@ export function CPComparisonViewer({
             Control Point Comparison
           </CardTitle>
           <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2">
-              <Switch
-                id="independent-nav"
-                checked={independentNav}
-                onCheckedChange={onIndependentNavChange}
-              />
-              <Label htmlFor="independent-nav" className="text-xs cursor-pointer">
-                Independent
-              </Label>
-            </div>
-            {independentNav && (
+            {hasBoth && (
+              <div className="flex items-center gap-2">
+                <Switch
+                  id="independent-nav"
+                  checked={independentNav}
+                  onCheckedChange={onIndependentNavChange}
+                />
+                <Label htmlFor="independent-nav" className="text-xs cursor-pointer">
+                  Independent
+                </Label>
+              </div>
+            )}
+            {useIndependent && (
               <TooltipProvider>
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -137,7 +162,7 @@ export function CPComparisonViewer({
                 </Tooltip>
               </TooltipProvider>
             )}
-            {independentNav ? (
+            {useIndependent ? (
               <div className="flex gap-1">
                 <Badge variant="outline" className="text-[hsl(var(--chart-comparison-a))]">
                   A: {safeIndexA + 1}/{maxCPsA}
@@ -148,12 +173,12 @@ export function CPComparisonViewer({
               </div>
             ) : (
               <Badge variant="outline">
-                CP {safeIndexA + 1} / {minCPs}
+                CP {(beamA ? safeIndexA : safeIndexB) + 1} / {syncedMaxCPs}
               </Badge>
             )}
           </div>
         </div>
-        {beamA.controlPoints.length !== beamB.controlPoints.length && !independentNav && (
+        {hasBoth && maxCPsA !== maxCPsB && !independentNav && (
           <p className="text-xs text-amber-500">
             Note: Beams have different CP counts ({maxCPsA} vs {maxCPsB}). Enable independent navigation to browse each fully.
           </p>
@@ -161,7 +186,7 @@ export function CPComparisonViewer({
       </CardHeader>
       <CardContent className="space-y-4">
         {/* CP Slider(s) */}
-        {independentNav ? (
+        {useIndependent ? (
           <div className="space-y-3">
             <div className="space-y-1">
               <div className="flex justify-between text-xs">
@@ -212,15 +237,15 @@ export function CPComparisonViewer({
         ) : (
           <div className="space-y-2">
             <Slider
-              value={[safeIndexA]}
+              value={[beamA ? safeIndexA : safeIndexB]}
               min={0}
-              max={minCPs - 1}
+              max={Math.max(0, syncedMaxCPs - 1)}
               step={1}
               onValueChange={([val]) => onCPIndexChange(val)}
             />
             <div className="flex justify-between text-xs text-muted-foreground">
               <span>CP 1</span>
-              <span>CP {minCPs}</span>
+              <span>CP {syncedMaxCPs}</span>
             </div>
           </div>
         )}
@@ -241,9 +266,9 @@ export function CPComparisonViewer({
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
                       <span className="text-sm font-medium text-[hsl(var(--chart-comparison-a))]">Plan A</span>
-                      <span className="text-xs text-muted-foreground">{beamA.beamName}</span>
+                      <span className="text-xs text-muted-foreground">{beamA ? beamA.beamName : 'No matching beam'}</span>
                     </div>
-                    {cpA && (
+                    {beamA && cpA ? (
                       <>
                         <div className="flex justify-center rounded-lg border bg-muted/30 p-2">
                           <MLCApertureViewer
@@ -252,10 +277,24 @@ export function CPComparisonViewer({
                             jawPositions={cpA.jawPositions}
                             width={Math.round(size.width / 2) - 20}
                             height={Math.round((size.width / 2 - 20) * 0.89)}
+                            targetOutline={targetOutlineA}
+                            targetLabel={targetLabel}
                           />
                         </div>
+                        {showOffTargetA && (
+                          <p className="text-xs text-amber-600 dark:text-amber-400">
+                            Target centroid is {offTargetDistanceA!.toFixed(0)} mm from Plan A isocentre (&gt;{OFF_TARGET_DISTANCE_MM} mm).
+                          </p>
+                        )}
                         <CPDetails cp={cpA} label="A" />
                       </>
+                    ) : (
+                      <div
+                        className="flex items-center justify-center rounded-lg border border-dashed bg-muted/20 p-4 text-center text-xs text-muted-foreground"
+                        style={{ minHeight: Math.round((size.width / 2 - 20) * 0.89) }}
+                      >
+                        No matching beam in Plan A
+                      </div>
                     )}
                   </div>
 
@@ -263,9 +302,9 @@ export function CPComparisonViewer({
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
                       <span className="text-sm font-medium text-[hsl(var(--chart-comparison-b))]">Plan B</span>
-                      <span className="text-xs text-muted-foreground">{beamB.beamName}</span>
+                      <span className="text-xs text-muted-foreground">{beamB ? beamB.beamName : 'No matching beam'}</span>
                     </div>
-                    {cpB && (
+                    {beamB && cpB ? (
                       <>
                         <div className="flex justify-center rounded-lg border bg-muted/30 p-2">
                           <MLCApertureViewer
@@ -274,10 +313,24 @@ export function CPComparisonViewer({
                             jawPositions={cpB.jawPositions}
                             width={Math.round(size.width / 2) - 20}
                             height={Math.round((size.width / 2 - 20) * 0.89)}
+                            targetOutline={targetOutlineB}
+                            targetLabel={targetLabel}
                           />
                         </div>
+                        {showOffTargetB && (
+                          <p className="text-xs text-amber-600 dark:text-amber-400">
+                            Target centroid is {offTargetDistanceB!.toFixed(0)} mm from Plan B isocentre (&gt;{OFF_TARGET_DISTANCE_MM} mm).
+                          </p>
+                        )}
                         <CPDetails cp={cpB} label="B" />
                       </>
+                    ) : (
+                      <div
+                        className="flex items-center justify-center rounded-lg border border-dashed bg-muted/20 p-4 text-center text-xs text-muted-foreground"
+                        style={{ minHeight: Math.round((size.width / 2 - 20) * 0.89) }}
+                      >
+                        No matching beam in Plan B
+                      </div>
                     )}
                   </div>
                 </div>
@@ -287,7 +340,7 @@ export function CPComparisonViewer({
 
           {/* Difference Overlay View */}
           <TabsContent value="difference" className="mt-0">
-            {cpA && cpB && (
+            {beamA && beamB && cpA && cpB ? (
               <FocusPanel size={{ width: 340, height: 280 }}>
                 {(size) => (
                   <div className="flex flex-col items-center gap-3">
@@ -307,6 +360,10 @@ export function CPComparisonViewer({
                   </div>
                 )}
               </FocusPanel>
+            ) : (
+              <div className="flex h-48 items-center justify-center rounded-lg border border-dashed bg-muted/20 p-4 text-center text-xs text-muted-foreground">
+                Difference overlay requires matching beams in both plans.
+              </div>
             )}
           </TabsContent>
         </Tabs>

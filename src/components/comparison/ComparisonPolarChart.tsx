@@ -26,8 +26,8 @@ import {
 import { DEFAULT_MACHINE_PARAMS } from '@/lib/threshold-definitions';
 
 interface ComparisonPolarChartProps {
-  beamA: Beam;
-  beamB: Beam;
+  beamA: Beam | null;
+  beamB: Beam | null;
   controlPointMetricsA: ControlPointMetrics[];
   controlPointMetricsB: ControlPointMetrics[];
   machineParams?: MachineDeliveryParams;
@@ -44,12 +44,12 @@ export function ComparisonPolarChart({
   const focus_chartRef = useChartFocus();
   // Calculate segments and bins for both plans
   const segmentsA = useMemo(
-    () => calculateControlPointSegments(beamA, controlPointMetricsA, machineParams),
+    () => (beamA ? calculateControlPointSegments(beamA, controlPointMetricsA, machineParams) : []),
     [beamA, controlPointMetricsA, machineParams]
   );
 
   const segmentsB = useMemo(
-    () => calculateControlPointSegments(beamB, controlPointMetricsB, machineParams),
+    () => (beamB ? calculateControlPointSegments(beamB, controlPointMetricsB, machineParams) : []),
     [beamB, controlPointMetricsB, machineParams]
   );
 

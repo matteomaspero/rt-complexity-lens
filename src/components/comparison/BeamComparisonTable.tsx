@@ -137,10 +137,18 @@ export function BeamComparisonTable({
               })}
 
               {/* Unmatched beams from A */}
-              {matchResult.unmatchedA.map(idx => {
+              {matchResult.unmatchedA.map((idx, offset) => {
                 const beam = beamsA[idx];
+                const pairIdx = matchResult.matches.length + offset;
                 return (
-                  <TableRow key={`unmatched-a-${idx}`} className="opacity-60">
+                  <TableRow
+                    key={`unmatched-a-${idx}`}
+                    className={cn(
+                      'cursor-pointer opacity-80 hover:bg-muted/50',
+                      selectedBeamMatch === pairIdx && 'bg-muted opacity-100'
+                    )}
+                    onClick={() => onBeamMatchSelect(pairIdx)}
+                  >
                     <TableCell className="font-medium">
                       {beam.beamName}
                     </TableCell>
@@ -161,10 +169,18 @@ export function BeamComparisonTable({
               })}
 
               {/* Unmatched beams from B */}
-              {matchResult.unmatchedB.map(idx => {
+              {matchResult.unmatchedB.map((idx, offset) => {
                 const beam = beamsB[idx];
+                const pairIdx = matchResult.matches.length + matchResult.unmatchedA.length + offset;
                 return (
-                  <TableRow key={`unmatched-b-${idx}`} className="opacity-60">
+                  <TableRow
+                    key={`unmatched-b-${idx}`}
+                    className={cn(
+                      'cursor-pointer opacity-80 hover:bg-muted/50',
+                      selectedBeamMatch === pairIdx && 'bg-muted opacity-100'
+                    )}
+                    onClick={() => onBeamMatchSelect(pairIdx)}
+                  >
                     <TableCell className="text-muted-foreground">—</TableCell>
                     <TableCell className="font-medium">
                       {beam.beamName}

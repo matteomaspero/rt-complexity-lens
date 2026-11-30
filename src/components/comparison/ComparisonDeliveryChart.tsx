@@ -23,10 +23,10 @@ import { cn } from '@/lib/utils';
 import type { Beam, BeamMetrics } from '@/lib/dicom/types';
 
 interface ComparisonDeliveryChartProps {
-  beamA: Beam;
-  beamB: Beam;
-  metricsA: BeamMetrics;
-  metricsB: BeamMetrics;
+  beamA: Beam | null;
+  beamB: Beam | null;
+  metricsA?: BeamMetrics;
+  metricsB?: BeamMetrics;
   currentCPIndex: number;
   cpIndexB?: number;
   height?: number;
@@ -45,9 +45,11 @@ export function ComparisonDeliveryChart({
   const focus_chartRef = useChartFocus();
   // Prepare aperture area data
   const apertureData = useMemo(() => {
+    const cpsA = metricsA?.controlPointMetrics ?? [];
+    const cpsB = metricsB?.controlPointMetrics ?? [];
     const maxCPs = Math.max(
-      metricsA.controlPointMetrics.length,
-      metricsB.controlPointMetrics.length
+      cpsA.length,
+      cpsB.length
     );
     const data: Array<{
       index: number;
@@ -56,8 +58,8 @@ export function ComparisonDeliveryChart({
     }> = [];
 
     for (let i = 0; i < maxCPs; i++) {
-      const cpA = metricsA.controlPointMetrics[i];
-      const cpB = metricsB.controlPointMetrics[i];
+      const cpA = cpsA[i];
+      const cpB = cpsB[i];
       
       data.push({
         index: i + 1,
@@ -71,7 +73,9 @@ export function ComparisonDeliveryChart({
 
   // Prepare gantry angle data
   const gantryData = useMemo(() => {
-    const maxCPs = Math.max(beamA.controlPoints.length, beamB.controlPoints.length);
+    const cpsA = beamA?.controlPoints ?? [];
+    const cpsB = beamB?.controlPoints ?? [];
+    const maxCPs = Math.max(cpsA.length, cpsB.length);
     const data: Array<{
       index: number;
       gantryA: number | null;
@@ -79,8 +83,8 @@ export function ComparisonDeliveryChart({
     }> = [];
 
     for (let i = 0; i < maxCPs; i++) {
-      const cpA = beamA.controlPoints[i];
-      const cpB = beamB.controlPoints[i];
+      const cpA = cpsA[i];
+      const cpB = cpsB[i];
       
       data.push({
         index: i + 1,
@@ -94,9 +98,11 @@ export function ComparisonDeliveryChart({
 
   // Prepare LSV/AAV complexity data
   const complexityData = useMemo(() => {
+    const cpsA = metricsA?.controlPointMetrics ?? [];
+    const cpsB = metricsB?.controlPointMetrics ?? [];
     const maxCPs = Math.max(
-      metricsA.controlPointMetrics.length,
-      metricsB.controlPointMetrics.length
+      cpsA.length,
+      cpsB.length
     );
     const data: Array<{
       index: number;
@@ -107,8 +113,8 @@ export function ComparisonDeliveryChart({
     }> = [];
 
     for (let i = 0; i < maxCPs; i++) {
-      const cpA = metricsA.controlPointMetrics[i];
-      const cpB = metricsB.controlPointMetrics[i];
+      const cpA = cpsA[i];
+      const cpB = cpsB[i];
       
       data.push({
         index: i + 1,
