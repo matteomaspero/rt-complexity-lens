@@ -1051,3 +1051,40 @@ pairs) with its 35-ROI structure set, target `CTV_6000_20251027`:
 
 MARG differs by 0.27 %, within the documented convex-hull/polygon-clipping
 tolerance between `polygon-clipping` (TS) and `shapely` (Python).
+
+## 2026-11-30 — MLCY (`ASYMX + MLCY`) and axis-aware jaw handling (Elekta Unity)
+
+Elekta Unity MR-Linac RTPLANs declare `ASYMX` (X jaws only) paired with `MLCY`
+(80 leaf pairs stacked along IEC X and travelling along IEC Y, with parked
+leaves outside `ASYMX` carrying non-zero parking gaps), whereas conventional
+Elekta Monaco Agility plans declare `ASYMY` + `MLCX` (leaf travel along X).
+
+Both TypeScript and Python parsers, metrics, centroids, conformality polygons,
+and 2D/3D visualisations now handle `MLCX` and `MLCY` symmetrically:
+
+- **Parser (`src/lib/dicom/parser.ts`, `python/rtplan_complexity/parser.py`)**:
+  - Extracts `Beam.mlcAxis` (`'X'` for `MLCX`/`MLCX1`/`MLCX2`, `'Y'` for
+    `MLCY`/`MLCY1`/`MLCY2`).
+  - Tracks `ControlPoint.jawPositions.present: { x, y }` and `derived: { x, y }`
+    and carries X and Y jaw pairs forward from previous control points
+    **independently** (preventing a missing X jaw on Monaco `ASYMY`-only plans
+    from overwriting updated Y jaws on subsequent control points).
+  - When one jaw pair is absent, derives its bounding extent only from open MLC
+    leaves overlapping the physically present perpendicular jaw (so leaves
+    parked behind Unity's `ASYMX` do not inflate derived Y bounds) along the
+    correct IEC axis.
+- **Metrics, Centroid & Conformality**:
+  - Aperture area, aperture perimeter, UCoMx CA active-leaf masking, MAD
+    reference axis, BEV aperture centroid, and BEV aperture polygon all split
+    jaw clipping into **leaf-travel** (`X` for `MLCX`, `Y` for `MLCY`) and
+    **leaf-stack** (`Y` for `MLCX`, `X` for `MLCY`) axes via `getAxisJawClip()`
+    / `JawPositions.axis_clip()`.
+- **Visualisations (Viewer, Compare, 3D Room)**:
+  - `MLCApertureViewer`, `CollimatorViewer`, `MLCDifferenceViewer`, and the 3D
+    `MlcLeaves3D` / `LinacMachine` orient leaves along Y for `MLCY` beams.
+  - Physical jaws are drawn solid (with absent jaw pairs omitted), derived
+    bounds are drawn dashed and labelled when shown, and Compare reports per-CP
+    `X1/X2`, `Y1/Y2`, jaw deltas (`—` when absent), and a collimator-setup
+    mismatch notice.
+
+Educational/research tool — not clinically validated.

@@ -1,4 +1,6 @@
 import { MlcLeaves3D, MLC_PLANE_SCALE } from './MlcLeaves3D';
+import type { JawPositions, MLCAxis } from '@/lib/dicom/types';
+import { isJawPresent } from '@/lib/dicom/jaw-utils';
 
 export interface LinacPose {
   /** Continuous gantry angle (deg), within the mechanical limits. */
@@ -7,7 +9,8 @@ export interface LinacPose {
   couch: number;
   bankA: number[];
   bankB: number[];
-  jaws: { x1: number; x2: number; y1: number; y2: number };
+  jaws: JawPositions;
+  mlcAxis?: MLCAxis;
 }
 
 export interface LinacPalette {
@@ -28,13 +31,16 @@ const FLOOR_Y = -1.25;
 interface LinacMachineProps {
   pose: LinacPose;
   leafWidths: number[];
+  leafBoundaries?: number[];
   palette: LinacPalette;
   showBeam: boolean;
 }
 
-function Gantry({ pose, leafWidths, palette, showBeam }: LinacMachineProps) {
+function Gantry({ pose, leafWidths, leafBoundaries, palette, showBeam }: LinacMachineProps) {
   const s = MLC_PLANE_SCALE;
   const { jaws } = pose;
+  const hasRealX = isJawPresent(jaws, 'x');
+  const hasRealY = isJawPresent(jaws, 'y');
   return (
     // IEC 61217: gantry rotates about the longitudinal axis, CW seen from the couch foot (+z).
     <group rotation={[0, 0, -pose.gantry * DEG]}>
@@ -64,24 +70,40 @@ function Gantry({ pose, leafWidths, palette, showBeam }: LinacMachineProps) {
           <cylinderGeometry args={[0.24, 0.27, 0.16, 40]} />
           <meshStandardMaterial color={palette.trim} roughness={0.35} metalness={0.3} />
         </mesh>
-        <MlcLeaves3D bankA={pose.bankA} bankB={pose.bankB} leafWidths={leafWidths} colorA={palette.bankA} colorB={palette.bankB} />
-        {/* Jaws: X pair along leaf travel, Y pair along leaf stack */}
-        <mesh position={[(jaws.x1 - 50) * s, 0.05, 0]}>
-          <boxGeometry args={[100 * s, 0.03, 0.2]} />
-          <meshStandardMaterial color={palette.metal} metalness={0.7} roughness={0.3} />
-        </mesh>
-        <mesh position={[(jaws.x2 + 50) * s, 0.05, 0]}>
-          <boxGeometry args={[100 * s, 0.03, 0.2]} />
-          <meshStandardMaterial color={palette.metal} metalness={0.7} roughness={0.3} />
-        </mesh>
-        <mesh position={[0, 0.085, -(jaws.y2 + 50) * s]}>
-          <boxGeometry args={[0.2, 0.03, 100 * s]} />
-          <meshStandardMaterial color={palette.metal} metalness={0.7} roughness={0.3} />
-        </mesh>
-        <mesh position={[0, 0.085, -(jaws.y1 - 50) * s]}>
-          <boxGeometry args={[0.2, 0.03, 100 * s]} />
-          <meshStandardMaterial color={palette.metal} metalness={0.7} roughness={0.3} />
-        </mesh>
+        <MlcLeaves3D
+          bankA={pose.bankA}
+          bankB={pose.bankB}
+          leafWidths={leafWidths}
+          leafBoundaries={leafBoundaries}
+          mlcAxis={pose.mlcAxis}
+          colorA={palette.bankA}
+          colorB={palette.bankB}
+        />
+        {/* Only render physical jaw blades that are present in the DICOM plan */}
+        {hasRealX && (
+          <>
+            <mesh position={[(jaws.x1 - 50) * s, 0.05, 0]}>
+              <boxGeometry args={[100 * s, 0.03, 0.22]} />
+              <meshStandardMaterial color={palette.metal} metalness={0.7} roughness={0.3} />
+            </mesh>
+            <mesh position={[(jaws.x2 + 50) * s, 0.05, 0]}>
+              <boxGeometry args={[100 * s, 0.03, 0.22]} />
+              <meshStandardMaterial color={palette.metal} metalness={0.7} roughness={0.3} />
+            </mesh>
+          </>
+        )}
+        {hasRealY && (
+          <>
+            <mesh position={[0, 0.085, -(jaws.y2 + 50) * s]}>
+              <boxGeometry args={[0.22, 0.03, 100 * s]} />
+              <meshStandardMaterial color={palette.metal} metalness={0.7} roughness={0.3} />
+            </mesh>
+            <mesh position={[0, 0.085, -(jaws.y1 - 50) * s]}>
+              <boxGeometry args={[0.22, 0.03, 100 * s]} />
+              <meshStandardMaterial color={palette.metal} metalness={0.7} roughness={0.3} />
+            </mesh>
+          </>
+        )}
         {showBeam && <BeamFrustum jaws={jaws} color={palette.beam} />}
       </group>
     </group>

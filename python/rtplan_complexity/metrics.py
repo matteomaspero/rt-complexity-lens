@@ -156,7 +156,9 @@ def calculate_lsv_bank(positions: List[float], active_mask: List[bool]) -> float
 def calculate_aperture_area(
     mlc_positions: MLCLeafPositions,
     leaf_widths: List[float],
-    jaw_positions: JawPositions
+    jaw_positions: JawPositions,
+    mlc_axis: str = "X",
+    leaf_boundaries: Optional[List[float]] = None,
 ) -> float:
     """
     Calculate the aperture area for a given control point with full X+Y jaw clipping.
@@ -172,27 +174,22 @@ def calculate_aperture_area(
     
     total_area = 0.0
     n = min(len(bank_a), len(bank_b), len(leaf_widths) if leaf_widths else len(bank_a))
-    default_width = 5.0
-    has_x_jaw = jaw_positions.x1 != 0 or jaw_positions.x2 != 0
-
-    # Compute leaf Y-boundaries (cumulative widths centered at 0)
-    total_width = sum(leaf_widths[i] if i < len(leaf_widths) else default_width for i in range(n))
-    y_pos = -total_width / 2.0
+    bounds = (
+        leaf_boundaries
+        if leaf_boundaries and len(leaf_boundaries) == n + 1
+        else compute_leaf_boundaries(leaf_widths, n)
+    )
+    travel_jaw, stack_jaw = jaw_positions.axis_clip(mlc_axis)
     
     for i in range(n):
-        w = leaf_widths[i] if i < len(leaf_widths) else default_width
-        leaf_top = y_pos
-        leaf_bot = y_pos + w
-        y_pos = leaf_bot
-
-        # Clip leaf width to Y-jaw
-        eff_width = max(0.0, min(leaf_bot, jaw_positions.y2) - max(leaf_top, jaw_positions.y1))
+        s_low = max(bounds[i], stack_jaw[0]) if stack_jaw else bounds[i]
+        s_high = min(bounds[i + 1], stack_jaw[1]) if stack_jaw else bounds[i + 1]
+        eff_width = s_high - s_low
         if eff_width <= 0:
             continue
 
-        # Clip leaf opening to X-jaw
-        a = max(bank_a[i], jaw_positions.x1) if has_x_jaw else bank_a[i]
-        b = min(bank_b[i], jaw_positions.x2) if has_x_jaw else bank_b[i]
+        a = max(bank_a[i], travel_jaw[0]) if travel_jaw else bank_a[i]
+        b = min(bank_b[i], travel_jaw[1]) if travel_jaw else bank_b[i]
         gap = b - a
         if gap <= 0:
             continue
@@ -205,7 +202,9 @@ def calculate_aperture_area(
 def calculate_aperture_perimeter(
     mlc_positions: MLCLeafPositions,
     leaf_widths: List[float],
-    jaw_positions: JawPositions
+    jaw_positions: JawPositions,
+    mlc_axis: str = "X",
+    leaf_boundaries: Optional[List[float]] = None,
 ) -> float:
     """
     Calculate aperture perimeter using ComplexityCalc's side_perimeter algorithm.
@@ -219,21 +218,12 @@ def calculate_aperture_perimeter(
     if n == 0:
         return 0.0
 
-    default_width = 5.0
-
-    # Compute leaf Y-boundaries (cumulative widths centered at 0)
-    total_width = sum(leaf_widths[i] if i < len(leaf_widths) else default_width for i in range(n))
-    leaf_bounds = []
-    y_pos = -total_width / 2.0
-    for i in range(n + 1):
-        leaf_bounds.append(y_pos)
-        if i < n:
-            y_pos += leaf_widths[i] if i < len(leaf_widths) else default_width
-
-    jaw_x1 = jaw_positions.x1
-    jaw_x2 = jaw_positions.x2
-    jaw_y1 = jaw_positions.y1
-    jaw_y2 = jaw_positions.y2
+    leaf_bounds = (
+        leaf_boundaries
+        if leaf_boundaries and len(leaf_boundaries) == n + 1
+        else compute_leaf_boundaries(leaf_widths, n)
+    )
+    travel_jaw, stack_jaw = jaw_positions.axis_clip(mlc_axis)
 
     perimeter = 0.0
     prev_open = False
@@ -241,20 +231,15 @@ def calculate_aperture_perimeter(
     prev_b = 0.0
 
     for i in range(n):
-        # Clip leaf to Y-jaw
-        leaf_top = leaf_bounds[i]
-        leaf_bot = leaf_bounds[i + 1]
-        eff_width = max(0.0, min(leaf_bot, jaw_y2) - max(leaf_top, jaw_y1))
+        s_low = max(leaf_bounds[i], stack_jaw[0]) if stack_jaw else leaf_bounds[i]
+        s_high = min(leaf_bounds[i + 1], stack_jaw[1]) if stack_jaw else leaf_bounds[i + 1]
+        eff_width = s_high - s_low
         if eff_width <= 0:
-            # Match TS: skip silently, do not close prior group with a
-            # bottom horizontal edge. The TS perimeter algorithm only
-            # closes a group on a closed leaf or at the final iteration.
             prev_open = False
             continue
 
-        # Clip leaf positions to X-jaw
-        a = max(bank_a[i], jaw_x1)
-        b = min(bank_b[i], jaw_x2)
+        a = max(bank_a[i], travel_jaw[0]) if travel_jaw else bank_a[i]
+        b = min(bank_b[i], travel_jaw[1]) if travel_jaw else bank_b[i]
         gap = b - a
 
         if gap <= 0:
@@ -307,10 +292,11 @@ def calculate_leaf_gap(mlc_positions: MLCLeafPositions) -> float:
 def calculate_mad(
     mlc_positions: MLCLeafPositions,
     jaw_positions: Optional[JawPositions] = None,
+    mlc_axis: str = "X",
 ) -> float:
     """Calculate Mean Asymmetry Distance (MAD).
 
-    Reference axis is the jaw center (X1+X2)/2 — not the isocenter.
+    Reference axis is the travel-axis jaw center — not the isocenter.
     For symmetric jaws this is identical; for off-axis fields it avoids
     overstating asymmetry. Aligns with PyComplexityMetric/ComplexityCalc.
     """
@@ -320,7 +306,8 @@ def calculate_mad(
     if len(bank_a) == 0 or len(bank_b) == 0:
         return 0.0
 
-    central_axis = (jaw_positions.x1 + jaw_positions.x2) / 2.0 if jaw_positions else 0.0
+    travel_jaw = jaw_positions.axis_clip(mlc_axis)[0] if jaw_positions else None
+    central_axis = (travel_jaw[0] + travel_jaw[1]) / 2.0 if travel_jaw else 0.0
     total_asymmetry = 0.0
     open_count = 0
 
@@ -434,14 +421,16 @@ def calculate_leaf_pair_fraction_below_threshold(mlc_positions: MLCLeafPositions
 def calculate_aperture_irregularity(
     mlc_positions: MLCLeafPositions,
     leaf_widths: List[float],
-    jaw_positions: JawPositions
+    jaw_positions: JawPositions,
+    mlc_axis: str = "X",
+    leaf_boundaries: Optional[List[float]] = None,
 ) -> float:
     """
     Calculate Aperture Irregularity (AI) for Plan Irregularity metric.
     AI = perimeter² / (4π × area) = 1 for circle
     """
-    area = calculate_aperture_area(mlc_positions, leaf_widths, jaw_positions)
-    perimeter = calculate_aperture_perimeter(mlc_positions, leaf_widths, jaw_positions)
+    area = calculate_aperture_area(mlc_positions, leaf_widths, jaw_positions, mlc_axis, leaf_boundaries)
+    perimeter = calculate_aperture_perimeter(mlc_positions, leaf_widths, jaw_positions, mlc_axis, leaf_boundaries)
     
     if area <= 0:
         return 1.0
@@ -521,16 +510,25 @@ def calculate_control_point_metrics(
     leaf_widths: List[float],
     leaf_boundaries: Optional[List[float]] = None,
     patient_position: Optional[str] = None,
+    mlc_axis: str = "X",
 ) -> ControlPointMetrics:
     """Calculate metrics for a single control point."""
     aperture_area = calculate_aperture_area(
         current_cp.mlc_positions,
         leaf_widths,
-        current_cp.jaw_positions
+        current_cp.jaw_positions,
+        mlc_axis,
+        leaf_boundaries,
     )
     
     lsv = calculate_lsv(current_cp.mlc_positions, leaf_widths)
-    aperture_perimeter = calculate_aperture_perimeter(current_cp.mlc_positions, leaf_widths, current_cp.jaw_positions)
+    aperture_perimeter = calculate_aperture_perimeter(
+        current_cp.mlc_positions,
+        leaf_widths,
+        current_cp.jaw_positions,
+        mlc_axis,
+        leaf_boundaries,
+    )
     small_aperture_flags = check_small_apertures(current_cp.mlc_positions)
     
     leaf_travel = 0.0
@@ -550,6 +548,7 @@ def calculate_control_point_metrics(
         leaf_widths,
         leaf_boundaries,
         patient_position,
+        mlc_axis,
     )
     
     return ControlPointMetrics(
@@ -725,6 +724,7 @@ def calculate_beam_metrics(
     
     n_pairs = beam.number_of_leaves or len(beam.mlc_leaf_widths) or 60
     leaf_bounds = get_effective_leaf_boundaries(beam)
+    mlc_axis = (beam.mlc_axis or "X").upper()
     n_cps = len(beam.control_points)
     n_ca = n_cps - 1
     
@@ -739,6 +739,7 @@ def calculate_beam_metrics(
                 beam.mlc_leaf_widths,
                 leaf_bounds,
                 beam.patient_position,
+                mlc_axis,
             )
         )
     mean_centroid_bev, mean_centroid_patient = calculate_beam_mean_centroid(control_point_metrics)
@@ -838,7 +839,7 @@ def calculate_beam_metrics(
         total_meterset_weight += weight
         
         lg = calculate_leaf_gap(cp.mlc_positions)
-        mad = calculate_mad(cp.mlc_positions, cp.jaw_positions)
+        mad = calculate_mad(cp.mlc_positions, cp.jaw_positions, mlc_axis)
         perimeter = cpm.aperture_perimeter or 0
         efs = calculate_efs(cpm.aperture_area, perimeter)
         tg = calculate_tongue_and_groove(cp.mlc_positions, beam.mlc_leaf_widths)
@@ -850,7 +851,7 @@ def calculate_beam_metrics(
             weighted_efs += efs * weight
             weighted_tg += tg * weight
             ai = calculate_aperture_irregularity(
-                cp.mlc_positions, beam.mlc_leaf_widths, cp.jaw_positions
+                cp.mlc_positions, beam.mlc_leaf_widths, cp.jaw_positions, mlc_axis, leaf_bounds
             )
             weighted_pi += ai * weight
             # Per-CP Edge Metric: P / (2A), ComplexityCalc definition
@@ -877,9 +878,9 @@ def calculate_beam_metrics(
             weighted_sas5 += sas5_frac * weight
             weighted_sas10 += sas10_frac * weight
             weighted_sas20 += sas20_frac * weight
-            # BJAR: aperture area / jaw area (both mm²), MU-weighted
+            # BJAR: aperture area / jaw area (both cm²), MU-weighted in [0, 1]
             if jaw_area > 0:
-                weighted_bjar += (cpm.aperture_area / jaw_area) * weight
+                weighted_bjar += (cpm.aperture_area / (jaw_area * 100.0)) * weight
     
     # ===== CA-based UCoMX metrics calculation - only for photon beams (electrons have no MLCs) =====
     if not is_electron and n_ca > 0:
@@ -897,20 +898,24 @@ def calculate_beam_metrics(
             mid_b = [(b1[k] + b2[k]) / 2.0 for k in range(n)]
             gaps = [mid_b[k] - mid_a[k] for k in range(n)]
             
-            mid_jaw_y1 = (cp1.jaw_positions.y1 + cp2.jaw_positions.y1) / 2.0
-            mid_jaw_y2 = (cp1.jaw_positions.y2 + cp2.jaw_positions.y2) / 2.0
+            if mlc_axis == "Y":
+                mid_stack_jaw1 = (cp1.jaw_positions.x1 + cp2.jaw_positions.x1) / 2.0
+                mid_stack_jaw2 = (cp1.jaw_positions.x2 + cp2.jaw_positions.x2) / 2.0
+            else:
+                mid_stack_jaw1 = (cp1.jaw_positions.y1 + cp2.jaw_positions.y1) / 2.0
+                mid_stack_jaw2 = (cp1.jaw_positions.y2 + cp2.jaw_positions.y2) / 2.0
             
             # Active leaves
-            active = determine_active_leaves(gaps, leaf_bounds, mid_jaw_y1, mid_jaw_y2, plan_min_gap)
+            active = determine_active_leaves(gaps, leaf_bounds, mid_stack_jaw1, mid_stack_jaw2, plan_min_gap)
             
-            # Area with Y-jaw clipping
-            area = calculate_area_ca(mid_a, mid_b, leaf_bounds, mid_jaw_y1, mid_jaw_y2, active)
+            # Area with stack-jaw clipping
+            area = calculate_area_ca(mid_a, mid_b, leaf_bounds, mid_stack_jaw1, mid_stack_jaw2, active)
             ca_areas.append(area)
             
             # Track per-leaf max contribution for union A_max
             for k in range(n):
                 if active[k]:
-                    eff_w = max(0.0, min(leaf_bounds[k + 1], mid_jaw_y2) - max(leaf_bounds[k], mid_jaw_y1))
+                    eff_w = max(0.0, min(leaf_bounds[k + 1], mid_stack_jaw2) - max(leaf_bounds[k], mid_stack_jaw1))
                     contrib = gaps[k] * eff_w
                     if contrib > per_leaf_max_contrib[k]:
                         per_leaf_max_contrib[k] = contrib

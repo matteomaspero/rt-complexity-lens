@@ -11,8 +11,9 @@
  * not clinically validated.
  */
 import polygonClipping from 'polygon-clipping';
-import type { Beam, ControlPoint, RTPlan, Structure } from './types';
+import type { Beam, ControlPoint, MLCAxis, RTPlan, Structure } from './types';
 import { patientToIecSupport } from './aperture-centroid';
+import { getAxisJawClip, getMLCAxis, resolveLeafBoundaries } from './jaw-utils';
 
 export type Point2D = [number, number];
 export type Ring = Point2D[];
@@ -257,44 +258,31 @@ export function projectTargetToBEV(
 export function buildAperturePolygon(
   cp: ControlPoint,
   leafBoundaries: number[],
-  leafWidths: number[]
+  leafWidths: number[],
+  mlcAxis: MLCAxis = 'X'
 ): MultiPolygon {
   const { bankA, bankB } = cp.mlcPositions;
   const n = Math.min(bankA.length, bankB.length);
   if (n === 0) return [];
 
-  let bounds = leafBoundaries;
-  if (!bounds || bounds.length !== n + 1) {
-    const widths = leafWidths?.length === n ? leafWidths : new Array(n).fill(5);
-    const total = widths.reduce((s, w) => s + (w || 5), 0);
-    bounds = [];
-    let y = -total / 2;
-    for (let i = 0; i <= n; i++) {
-      bounds.push(y);
-      if (i < n) y += widths[i] || 5;
-    }
-  }
-
-  const { x1, x2, y1, y2 } = cp.jawPositions;
-  const hasXJaw = x1 !== 0 || x2 !== 0;
-  const hasYJaw = y1 !== 0 || y2 !== 0;
+  const bounds = resolveLeafBoundaries(n, leafWidths, leafBoundaries);
+  const { travel, stack } = getAxisJawClip(cp.jawPositions, mlcAxis);
 
   const rects: MultiPolygon[] = [];
   for (let i = 0; i < n; i++) {
-    const top = hasYJaw ? Math.max(bounds[i], y1) : bounds[i];
-    const bottom = hasYJaw ? Math.min(bounds[i + 1], y2) : bounds[i + 1];
-    if (bottom - top <= 0) continue;
+    const sLow = stack ? Math.max(bounds[i], stack[0]) : bounds[i];
+    const sHigh = stack ? Math.min(bounds[i + 1], stack[1]) : bounds[i + 1];
+    if (sHigh - sLow <= 0) continue;
 
-    const a = hasXJaw ? Math.max(bankA[i], x1) : bankA[i];
-    const b = hasXJaw ? Math.min(bankB[i], x2) : bankB[i];
+    const a = travel ? Math.max(bankA[i], travel[0]) : bankA[i];
+    const b = travel ? Math.min(bankB[i], travel[1]) : bankB[i];
     if (b - a <= 0) continue;
 
-    rects.push([[[
-      [a, top],
-      [b, top],
-      [b, bottom],
-      [a, bottom],
-    ] as Ring]]);
+    const ring: Ring =
+      mlcAxis === 'Y'
+        ? [[sLow, a], [sHigh, a], [sHigh, b], [sLow, b]]
+        : [[a, sLow], [b, sLow], [b, sHigh], [a, sHigh]];
+    rects.push([[ring]]);
   }
 
   return safeUnion(rects);
@@ -373,7 +361,7 @@ export function calculateBeamConformality(
   for (let i = 0; i < beam.controlPoints.length; i++) {
     const cp = beam.controlPoints[i];
     const target = projectTargetToBEV(structure, cp, sad, beam.patientPosition);
-    const aperture = buildAperturePolygon(cp, beam.mlcLeafBoundaries, beam.mlcLeafWidths);
+    const aperture = buildAperturePolygon(cp, beam.mlcLeafBoundaries, beam.mlcLeafWidths, getMLCAxis(beam));
     const result = computeConformality(aperture, target);
     perControlPoint.push(result);
     if (!result) continue;

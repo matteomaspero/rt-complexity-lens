@@ -158,11 +158,11 @@ def build_aperture_polygon(
     cp: ControlPoint,
     leaf_boundaries: Optional[List[float]],
     leaf_widths: Optional[List[float]],
+    mlc_axis: str = "X",
 ):
     """
     Aperture polygon (MLC frame) for one control point: the union of open leaf
-    pair rectangles clipped by the X and Y jaws. When both X jaws read 0 (e.g.
-    Monaco without ASYMX) no X clipping is applied, matching the area metrics.
+    pair rectangles clipped by the X and Y jaws along the beam's MLC axis.
     """
     bank_a = cp.mlc_positions.bank_a
     bank_b = cp.mlc_positions.bank_b
@@ -181,21 +181,23 @@ def build_aperture_polygon(
             if i < n:
                 y += widths[i] or 5.0
 
-    jaws = cp.jaw_positions
-    has_x_jaw = jaws.x1 != 0.0 or jaws.x2 != 0.0
-    has_y_jaw = jaws.y1 != 0.0 or jaws.y2 != 0.0
+    axis = (mlc_axis or "X").upper()
+    travel_jaw, stack_jaw = cp.jaw_positions.axis_clip(axis)
 
     rects: List[Polygon] = []
     for i in range(n):
-        top = max(bounds[i], jaws.y1) if has_y_jaw else bounds[i]
-        bottom = min(bounds[i + 1], jaws.y2) if has_y_jaw else bounds[i + 1]
-        if bottom - top <= 0:
+        s_low = max(bounds[i], stack_jaw[0]) if stack_jaw else bounds[i]
+        s_high = min(bounds[i + 1], stack_jaw[1]) if stack_jaw else bounds[i + 1]
+        if s_high - s_low <= 0:
             continue
-        a = max(bank_a[i], jaws.x1) if has_x_jaw else bank_a[i]
-        b = min(bank_b[i], jaws.x2) if has_x_jaw else bank_b[i]
+        a = max(bank_a[i], travel_jaw[0]) if travel_jaw else bank_a[i]
+        b = min(bank_b[i], travel_jaw[1]) if travel_jaw else bank_b[i]
         if b - a <= 0:
             continue
-        rects.append(Polygon([(a, top), (b, top), (b, bottom), (a, bottom)]))
+        if axis == "Y":
+            rects.append(Polygon([(s_low, a), (s_high, a), (s_high, b), (s_low, b)]))
+        else:
+            rects.append(Polygon([(a, s_low), (b, s_low), (b, s_high), (a, s_high)]))
 
     if not rects:
         return None
@@ -295,7 +297,7 @@ def calculate_beam_conformality(
 
     for i, cp in enumerate(beam.control_points):
         target = project_target_to_bev(structure, cp, sad, beam.patient_position)
-        aperture = build_aperture_polygon(cp, bounds, beam.mlc_leaf_widths)
+        aperture = build_aperture_polygon(cp, bounds, beam.mlc_leaf_widths, beam.mlc_axis)
         result = compute_conformality(aperture, target)
         per_cp.append(result)
         if result is None:

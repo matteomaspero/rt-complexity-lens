@@ -73,6 +73,30 @@ class JawPositions:
     x2: float = 0.0
     y1: float = 0.0
     y2: float = 0.0
+    present_x: Optional[bool] = None
+    present_y: Optional[bool] = None
+    derived_x: bool = False
+    derived_y: bool = False
+
+    def has_x(self) -> bool:
+        if self.present_x is not None:
+            return self.present_x
+        return self.x1 != 0.0 or self.x2 != 0.0
+
+    def has_y(self) -> bool:
+        if self.present_y is not None:
+            return self.present_y
+        return self.y1 != 0.0 or self.y2 != 0.0
+
+    def axis_clip(self, mlc_axis: str = "X") -> Tuple[Optional[Tuple[float, float]], Optional[Tuple[float, float]]]:
+        """Return (travel_jaw, stack_jaw) clipping bounds for 'X' (MLCX) or 'Y' (MLCY)."""
+        use_x = self.has_x() or self.derived_x
+        use_y = self.has_y() or self.derived_y
+        x_pair = (self.x1, self.x2) if use_x else None
+        y_pair = (self.y1, self.y2) if use_y else None
+        if (mlc_axis or "X").upper() == "Y":
+            return (y_pair, x_pair)
+        return (x_pair, y_pair)
 
 
 @dataclass
@@ -111,6 +135,7 @@ class Beam:
     mlc_leaf_widths: List[float] = field(default_factory=list)  # mm
     mlc_leaf_boundaries: List[float] = field(default_factory=list)  # N+1 boundary positions in mm
     number_of_leaves: int = 60
+    mlc_axis: str = "X"  # 'X' for MLCX, 'Y' for MLCY
     beam_description: Optional[str] = None
     source_skin_distance: Optional[float] = None
     source_axis_distance: Optional[float] = None  # SAD in mm (DICOM 300A,00B4), defaults to 1000

@@ -5,29 +5,54 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import type { JawPositions, MLCAxis } from '@/lib/dicom/types';
+import { hasJawAxisBounds, isJawDerived, isJawPresent } from '@/lib/dicom/jaw-utils';
 
 interface CollimatorViewerProps {
   collimatorAngle: number;
-  jawPositions: {
-    x1: number;
-    x2: number;
-    y1: number;
-    y2: number;
-  };
+  jawPositions: JawPositions;
+  mlcAxis?: MLCAxis;
   size?: number;
 }
 
-export function CollimatorViewer({ collimatorAngle, jawPositions, size = 160 }: CollimatorViewerProps) {
+export function CollimatorViewer({
+  collimatorAngle,
+  jawPositions,
+  mlcAxis = 'X',
+  size = 160,
+}: CollimatorViewerProps) {
   const center = size / 2;
-  const maxFieldSize = 200; // mm reference for scaling
-  const scale = (size - 40) / maxFieldSize;
+  const hasRealX = isJawPresent(jawPositions, 'x');
+  const hasRealY = isJawPresent(jawPositions, 'y');
+  const hasDerivedX = !hasRealX && isJawDerived(jawPositions, 'x') && jawPositions.x2 > jawPositions.x1;
+  const hasDerivedY = !hasRealY && isJawDerived(jawPositions, 'y') && jawPositions.y2 > jawPositions.y1;
+  const hasX = hasJawAxisBounds(jawPositions, 'x');
+  const hasY = hasJawAxisBounds(jawPositions, 'y');
+  const hasAnyBounds = hasX || hasY;
 
-  // Validate jaw positions
-  const hasValidJaws = 
-    jawPositions.x2 > jawPositions.x1 && 
-    jawPositions.y2 > jawPositions.y1;
-  
-  if (!hasValidJaws) {
+  // Generate tick marks every 45 degrees
+  const tickMarks = useMemo(() => {
+    const marks: Array<{ angle: number; x1: number; y1: number; x2: number; y2: number; label: string }> = [];
+    const radius = size / 2 - 10;
+
+    for (let angle = 0; angle < 360; angle += 45) {
+      const rad = ((angle - 90) * Math.PI) / 180;
+      const tickLength = angle % 90 === 0 ? 8 : 4;
+
+      marks.push({
+        angle,
+        x1: center + (radius - tickLength) * Math.cos(rad),
+        y1: center + (radius - tickLength) * Math.sin(rad),
+        x2: center + radius * Math.cos(rad),
+        y2: center + radius * Math.sin(rad),
+        label: angle % 90 === 0 ? `${angle}°` : '',
+      });
+    }
+
+    return marks;
+  }, [center, size]);
+
+  if (!hasAnyBounds) {
     return (
       <div className="flex flex-col items-center">
         <div className="mb-2 flex items-center gap-1">
@@ -43,35 +68,27 @@ export function CollimatorViewer({ collimatorAngle, jawPositions, size = 160 }: 
     );
   }
 
-  // Convert collimator angle to radians (IEC 61217: 0° = leaves perpendicular to gantry axis)
+  const maxExtent = Math.max(
+    100,
+    hasX ? Math.max(Math.abs(jawPositions.x1), Math.abs(jawPositions.x2)) : 0,
+    hasY ? Math.max(Math.abs(jawPositions.y1), Math.abs(jawPositions.y2)) : 0
+  );
+  const scale = (size / 2 - 22) / maxExtent;
+
   const angleRad = (collimatorAngle * Math.PI) / 180;
 
-  // Calculate field dimensions
-  const fieldWidth = (jawPositions.x2 - jawPositions.x1) * scale;
-  const fieldHeight = (jawPositions.y2 - jawPositions.y1) * scale;
-  const fieldArea = ((jawPositions.x2 - jawPositions.x1) * (jawPositions.y2 - jawPositions.y1)) / 100; // cm²
-
-  // Generate tick marks every 45 degrees
-  const tickMarks = useMemo(() => {
-    const marks: Array<{ angle: number; x1: number; y1: number; x2: number; y2: number; label: string }> = [];
-    const radius = size / 2 - 10;
-    
-    for (let angle = 0; angle < 360; angle += 45) {
-      const rad = ((angle - 90) * Math.PI) / 180;
-      const tickLength = angle % 90 === 0 ? 8 : 4;
-      
-      marks.push({
-        angle,
-        x1: center + (radius - tickLength) * Math.cos(rad),
-        y1: center + (radius - tickLength) * Math.sin(rad),
-        x2: center + radius * Math.cos(rad),
-        y2: center + radius * Math.sin(rad),
-        label: angle % 90 === 0 ? `${angle}°` : '',
-      });
-    }
-    
-    return marks;
-  }, [center, size]);
+  const xLeft = hasX ? center + jawPositions.x1 * scale : center - 24;
+  const xRight = hasX ? center + jawPositions.x2 * scale : center + 24;
+  // +Y is cranial (up in SVG -> smaller SVG y)
+  const yTop = hasY ? center - jawPositions.y2 * scale : center - 24;
+  const yBot = hasY ? center - jawPositions.y1 * scale : center + 24;
+  const fieldWidth = Math.max(1, xRight - xLeft);
+  const fieldHeight = Math.max(1, yBot - yTop);
+  const fieldArea =
+    hasX && hasY
+      ? ((jawPositions.x2 - jawPositions.x1) * (jawPositions.y2 - jawPositions.y1)) / 100
+      : null;
+  const isEstimatedArea = hasDerivedX || hasDerivedY;
 
   return (
     <div className="flex flex-col items-center">
@@ -85,7 +102,9 @@ export function CollimatorViewer({ collimatorAngle, jawPositions, size = 160 }: 
             <div className="space-y-1">
               <p className="font-medium">IEC 61217 Collimator Angle</p>
               <p className="text-xs">
-                0° = MLC leaves perpendicular to gantry rotation axis.
+                {mlcAxis === 'Y'
+                  ? 'MLCY: leaves travel along IEC Y (parallel to gantry axis at 0°). Solid edges = physical jaws; dashed = derived from MLC.'
+                  : 'MLCX: leaves travel along IEC X (perpendicular to gantry axis at 0°). Solid edges = physical jaws; dashed = derived from MLC.'}
                 Positive rotation is clockwise when viewed from the radiation source.
               </p>
             </div>
@@ -121,22 +140,68 @@ export function CollimatorViewer({ collimatorAngle, jawPositions, size = 160 }: 
 
         {/* Rotated field rectangle */}
         <g transform={`rotate(${collimatorAngle}, ${center}, ${center})`}>
-          {/* Field rectangle */}
+          {/* Field interior tint */}
           <rect
-            x={center - fieldWidth / 2}
-            y={center - fieldHeight / 2}
+            x={xLeft}
+            y={yTop}
             width={fieldWidth}
             height={fieldHeight}
-            fill="hsl(var(--chart-secondary) / 0.3)"
-            stroke="hsl(var(--chart-secondary))"
-            strokeWidth="2"
+            fill="hsl(var(--chart-secondary) / 0.25)"
           />
+
+          {/* X jaw edges (left/right): solid if real, dashed if derived */}
+          {hasX && (
+            <g data-jaw-axis="x" data-jaw-kind={hasRealX ? 'real' : 'derived'}>
+              <line
+                x1={xLeft}
+                y1={yTop}
+                x2={xLeft}
+                y2={yBot}
+                stroke="hsl(var(--chart-secondary))"
+                strokeWidth="2"
+                strokeDasharray={hasRealX ? undefined : '4,2'}
+              />
+              <line
+                x1={xRight}
+                y1={yTop}
+                x2={xRight}
+                y2={yBot}
+                stroke="hsl(var(--chart-secondary))"
+                strokeWidth="2"
+                strokeDasharray={hasRealX ? undefined : '4,2'}
+              />
+            </g>
+          )}
+
+          {/* Y jaw edges (top/bottom): solid if real, dashed if derived */}
+          {hasY && (
+            <g data-jaw-axis="y" data-jaw-kind={hasRealY ? 'real' : 'derived'}>
+              <line
+                x1={xLeft}
+                y1={yTop}
+                x2={xRight}
+                y2={yTop}
+                stroke="hsl(var(--chart-secondary))"
+                strokeWidth="2"
+                strokeDasharray={hasRealY ? undefined : '4,2'}
+              />
+              <line
+                x1={xLeft}
+                y1={yBot}
+                x2={xRight}
+                y2={yBot}
+                stroke="hsl(var(--chart-secondary))"
+                strokeWidth="2"
+                strokeDasharray={hasRealY ? undefined : '4,2'}
+              />
+            </g>
+          )}
 
           {/* Cross-hairs */}
           <line
-            x1={center - fieldWidth / 2 - 5}
+            x1={Math.min(center, xLeft) - 5}
             y1={center}
-            x2={center + fieldWidth / 2 + 5}
+            x2={Math.max(center, xRight) + 5}
             y2={center}
             stroke="hsl(var(--chart-primary))"
             strokeWidth="1"
@@ -144,24 +209,36 @@ export function CollimatorViewer({ collimatorAngle, jawPositions, size = 160 }: 
           />
           <line
             x1={center}
-            y1={center - fieldHeight / 2 - 5}
+            y1={Math.min(center, yTop) - 5}
             x2={center}
-            y2={center + fieldHeight / 2 + 5}
+            y2={Math.max(center, yBot) + 5}
             stroke="hsl(var(--chart-primary))"
             strokeWidth="1"
             strokeDasharray="3,2"
           />
 
-          {/* MLC direction indicator (leaves move along X) */}
-          <line
-            x1={center - 15}
-            y1={center - fieldHeight / 2 - 3}
-            x2={center + 15}
-            y2={center - fieldHeight / 2 - 3}
-            stroke="hsl(var(--muted-foreground))"
-            strokeWidth="2"
-            strokeLinecap="round"
-          />
+          {/* MLC leaf-travel direction indicator */}
+          {mlcAxis === 'Y' ? (
+            <line
+              x1={xRight + 4}
+              y1={center - 12}
+              x2={xRight + 4}
+              y2={center + 12}
+              stroke="hsl(var(--muted-foreground))"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+          ) : (
+            <line
+              x1={center - 12}
+              y1={yTop - 4}
+              x2={center + 12}
+              y2={yTop - 4}
+              stroke="hsl(var(--muted-foreground))"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+          )}
         </g>
 
         {/* Current angle indicator */}
@@ -181,27 +258,38 @@ export function CollimatorViewer({ collimatorAngle, jawPositions, size = 160 }: 
       </div>
 
       {/* Jaw positions */}
-      <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-muted-foreground">
-        <div className="flex justify-between">
+      <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <div className="flex justify-between gap-2">
           <span>X1:</span>
-          <span className="font-mono">{jawPositions.x1.toFixed(1)} mm</span>
+          <span className="font-mono">{hasRealX ? `${jawPositions.x1.toFixed(1)} mm` : '—'}</span>
         </div>
-        <div className="flex justify-between">
+        <div className="flex justify-between gap-2">
           <span>X2:</span>
-          <span className="font-mono">{jawPositions.x2.toFixed(1)} mm</span>
+          <span className="font-mono">{hasRealX ? `${jawPositions.x2.toFixed(1)} mm` : '—'}</span>
         </div>
-        <div className="flex justify-between">
+        <div className="flex justify-between gap-2">
           <span>Y1:</span>
-          <span className="font-mono">{jawPositions.y1.toFixed(1)} mm</span>
+          <span className="font-mono">{hasRealY ? `${jawPositions.y1.toFixed(1)} mm` : '—'}</span>
         </div>
-        <div className="flex justify-between">
+        <div className="flex justify-between gap-2">
           <span>Y2:</span>
-          <span className="font-mono">{jawPositions.y2.toFixed(1)} mm</span>
+          <span className="font-mono">{hasRealY ? `${jawPositions.y2.toFixed(1)} mm` : '—'}</span>
         </div>
       </div>
-      <div className="mt-1 text-xs text-muted-foreground">
-        Field: {fieldArea.toFixed(1)} cm²
-      </div>
+      {(hasDerivedX || hasDerivedY) && (
+        <div className="mt-1 text-[11px] text-muted-foreground text-center">
+          {hasDerivedX && hasDerivedY
+            ? 'X & Y derived from MLC'
+            : hasDerivedX
+              ? `X derived from MLC (${jawPositions.x1.toFixed(1)}…${jawPositions.x2.toFixed(1)})`
+              : `Y derived from MLC (${jawPositions.y1.toFixed(1)}…${jawPositions.y2.toFixed(1)})`}
+        </div>
+      )}
+      {fieldArea !== null && (
+        <div className="mt-1 text-xs text-muted-foreground">
+          Field: {fieldArea.toFixed(1)} cm²{isEstimatedArea ? ' (est.)' : ''}
+        </div>
+      )}
     </div>
   );
 }

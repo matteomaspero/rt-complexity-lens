@@ -19,8 +19,21 @@ export interface Structure {
 }
 
 export interface MLCLeafPositions {
-  bankA: number[]; // Leaf positions for Bank A (negative X direction, typically)
-  bankB: number[]; // Leaf positions for Bank B (positive X direction, typically)
+  bankA: number[]; // Leaf positions for Bank A (negative travel direction: X1 for MLCX, Y1 for MLCY)
+  bankB: number[]; // Leaf positions for Bank B (positive travel direction: X2 for MLCX, Y2 for MLCY)
+}
+
+export type MLCAxis = 'X' | 'Y';
+
+export interface JawPositions {
+  x1: number;
+  x2: number;
+  y1: number;
+  y2: number;
+  /** Whether each jaw pair is physically declared in the DICOM RT Plan. */
+  present?: { x: boolean; y: boolean };
+  /** Whether each jaw pair's coordinates were estimated from open MLC leaves. */
+  derived?: { x: boolean; y: boolean };
 }
 
 export interface ControlPoint {
@@ -30,12 +43,7 @@ export interface ControlPoint {
   beamLimitingDeviceAngle: number; // collimator angle
   cumulativeMetersetWeight: number; // 0 to 1
   mlcPositions: MLCLeafPositions;
-  jawPositions: {
-    x1: number;
-    x2: number;
-    y1: number;
-    y2: number;
-  };
+  jawPositions: JawPositions;
   isocenterPosition?: [number, number, number];
   patientSupportAngle?: number; // Table rotation (degrees)
   tableTopVertical?: number; // mm
@@ -61,6 +69,7 @@ export interface Beam {
   mlcLeafWidths: number[]; // Width of each leaf pair in mm
   mlcLeafBoundaries: number[]; // N+1 boundary positions defining leaf pair edges (mm, centered at 0)
   numberOfLeaves: number;
+  mlcAxis?: MLCAxis; // Leaf travel direction in IEC 61217 ('X' for MLCX, 'Y' for MLCY)
   sourceSkinDistance?: number;
   sourceAxisDistance?: number; // SAD in mm (DICOM 300A,00B4), defaults to 1000
 

@@ -20,6 +20,11 @@ import {
   centroidDistance3D,
   isocenterDelta,
 } from '@/lib/dicom/aperture-centroid';
+import {
+  describeCollimatorSetup,
+  getMLCAxis,
+  isJawPresent,
+} from '@/lib/dicom/jaw-utils';
 import { cn } from '@/lib/utils';
 
 interface CPComparisonViewerProps {
@@ -49,6 +54,8 @@ interface CPComparisonViewerProps {
 function CPDetails({ cp, metric }: { cp: ControlPoint; label: string; metric?: ControlPointMetrics }) {
   const bev = metric?.centroidBEV;
   const pat = metric?.centroidPatient;
+  const hasX = isJawPresent(cp.jawPositions, 'x');
+  const hasY = isJawPresent(cp.jawPositions, 'y');
   return (
     <div className="text-xs text-muted-foreground space-y-1">
       <div className="flex justify-between">
@@ -58,6 +65,18 @@ function CPDetails({ cp, metric }: { cp: ControlPoint; label: string; metric?: C
       <div className="flex justify-between">
         <span>Collimator:</span>
         <span className="font-mono">{cp.beamLimitingDeviceAngle.toFixed(1)}°</span>
+      </div>
+      <div className="flex justify-between gap-2">
+        <span>X1 / X2:</span>
+        <span className="font-mono">
+          {hasX ? `${cp.jawPositions.x1.toFixed(1)} / ${cp.jawPositions.x2.toFixed(1)} mm` : '—'}
+        </span>
+      </div>
+      <div className="flex justify-between gap-2">
+        <span>Y1 / Y2:</span>
+        <span className="font-mono">
+          {hasY ? `${cp.jawPositions.y1.toFixed(1)} / ${cp.jawPositions.y2.toFixed(1)} mm` : '—'}
+        </span>
       </div>
       <div className="flex justify-between">
         <span>Meterset:</span>
@@ -149,6 +168,18 @@ export function CPComparisonViewer({
     cpA?.isocenterPosition ?? beamA?.controlPoints[0]?.isocenterPosition,
     cpB?.isocenterPosition ?? beamB?.controlPoints[0]?.isocenterPosition
   );
+  const hasXA = cpA ? isJawPresent(cpA.jawPositions, 'x') : false;
+  const hasYA = cpA ? isJawPresent(cpA.jawPositions, 'y') : false;
+  const hasXB = cpB ? isJawPresent(cpB.jawPositions, 'x') : false;
+  const hasYB = cpB ? isJawPresent(cpB.jawPositions, 'y') : false;
+  const collimatorMismatch = Boolean(
+    beamA &&
+    beamB &&
+    cpA &&
+    cpB &&
+    (getMLCAxis(beamA) !== getMLCAxis(beamB) || hasXA !== hasXB || hasYA !== hasYB)
+  );
+  const formatSigned = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`;
   const showOffTargetA =
     offTargetDistanceA != null && offTargetDistanceA > OFF_TARGET_DISTANCE_MM;
   const showOffTargetB =
@@ -307,6 +338,8 @@ export function CPComparisonViewer({
                           <MLCApertureViewer
                             mlcPositions={cpA.mlcPositions}
                             leafWidths={beamA.mlcLeafWidths}
+                            leafBoundaries={beamA.mlcLeafBoundaries}
+                            mlcAxis={beamA.mlcAxis}
                             jawPositions={cpA.jawPositions}
                             width={Math.round(size.width / 2) - 20}
                             height={Math.round((size.width / 2 - 20) * 0.89)}
@@ -344,6 +377,8 @@ export function CPComparisonViewer({
                           <MLCApertureViewer
                             mlcPositions={cpB.mlcPositions}
                             leafWidths={beamB.mlcLeafWidths}
+                            leafBoundaries={beamB.mlcLeafBoundaries}
+                            mlcAxis={beamB.mlcAxis}
                             jawPositions={cpB.jawPositions}
                             width={Math.round(size.width / 2) - 20}
                             height={Math.round((size.width / 2 - 20) * 0.89)}
@@ -383,6 +418,11 @@ export function CPComparisonViewer({
                       mlcPositionsA={cpA.mlcPositions}
                       mlcPositionsB={cpB.mlcPositions}
                       leafWidths={beamA.mlcLeafWidths}
+                      leafWidthsB={beamB.mlcLeafWidths}
+                      leafBoundariesA={beamA.mlcLeafBoundaries}
+                      leafBoundariesB={beamB.mlcLeafBoundaries}
+                      mlcAxisA={beamA.mlcAxis}
+                      mlcAxisB={beamB.mlcAxis}
                       jawPositionsA={cpA.jawPositions}
                       jawPositionsB={cpB.jawPositions}
                       width={size.width}
@@ -407,6 +447,14 @@ export function CPComparisonViewer({
         {/* Difference indicators */}
         {cpA && cpB && (
           <div className="rounded-lg border bg-muted/30 p-3 space-y-2.5">
+            {collimatorMismatch && beamA && beamB && (
+              <div className="flex items-start gap-2 rounded-md border border-[hsl(var(--status-warning))]/40 bg-[hsl(var(--status-warning))]/10 px-2.5 py-1.5 text-xs">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[hsl(var(--status-warning))]" />
+                <span>
+                  Different collimator setups: Plan A uses {describeCollimatorSetup(beamA)}; Plan B uses {describeCollimatorSetup(beamB)}.
+                </span>
+              </div>
+            )}
             {frameOfReferenceStatus && frameOfReferenceStatus !== 'match' && (
               <div className="flex items-start gap-2 rounded-md border border-[hsl(var(--status-warning))]/40 bg-[hsl(var(--status-warning))]/10 px-2.5 py-1.5 text-xs">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[hsl(var(--status-warning))]" />
@@ -436,6 +484,22 @@ export function CPComparisonViewer({
                   metersetDiff > 10 && 'text-destructive'
                 )}>
                   {metersetDiff.toFixed(1)}%
+                </span>
+              </div>
+              <div>
+                <span className="text-muted-foreground">X1 / X2 Δ (A−B):</span>
+                <span className="ml-2 font-mono">
+                  {hasXA && hasXB
+                    ? `${formatSigned(cpA.jawPositions.x1 - cpB.jawPositions.x1)} / ${formatSigned(cpA.jawPositions.x2 - cpB.jawPositions.x2)} mm`
+                    : '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-muted-foreground">Y1 / Y2 Δ (A−B):</span>
+                <span className="ml-2 font-mono">
+                  {hasYA && hasYB
+                    ? `${formatSigned(cpA.jawPositions.y1 - cpB.jawPositions.y1)} / ${formatSigned(cpA.jawPositions.y2 - cpB.jawPositions.y2)} mm`
+                    : '—'}
                 </span>
               </div>
               <div>

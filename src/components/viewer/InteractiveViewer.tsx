@@ -31,6 +31,7 @@ import { Logo } from '@/components/ui/logo';
 import { HelpCircle, ChevronDown, Home, Github, FileCode2, AlertTriangle } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { calculatePlanMetrics, checkFrameOfReference } from '@/lib/dicom';
+import { isJawPresent } from '@/lib/dicom/jaw-utils';
 import { projectTargetToBEV, pickDefaultTargetIndex } from '@/lib/dicom/conformality';
 import { StructureSelector } from '@/components/viewer/StructureSelector';
 import { DicomTagBrowser } from '@/components/viewer/DicomTagBrowser';
@@ -511,6 +512,7 @@ export const InteractiveViewer = forwardRef<HTMLDivElement, object>(
                       <CollimatorViewer
                         collimatorAngle={currentCP.beamLimitingDeviceAngle}
                         jawPositions={currentCP.jawPositions}
+                        mlcAxis={currentBeam.mlcAxis}
                         size={size.width}
                       />
                     )}
@@ -525,6 +527,8 @@ export const InteractiveViewer = forwardRef<HTMLDivElement, object>(
                       <MLCApertureViewer
                         mlcPositions={currentCP.mlcPositions}
                         leafWidths={currentBeam.mlcLeafWidths}
+                        leafBoundaries={currentBeam.mlcLeafBoundaries}
+                        mlcAxis={currentBeam.mlcAxis}
                         jawPositions={currentCP.jawPositions}
                         targetOutline={targetOutline}
                         apertureCentroid={currentCPMetrics?.centroidBEV}
@@ -646,7 +650,7 @@ export const InteractiveViewer = forwardRef<HTMLDivElement, object>(
                     <span className="w-1 h-4 bg-primary rounded-full" />
                     Control Point Details
                   </h4>
-                  <div className="grid grid-cols-2 gap-4 text-sm md:grid-cols-4">
+                  <div className="grid grid-cols-2 gap-4 text-sm md:grid-cols-6">
                     <div>
                       <span className="text-muted-foreground">Index</span>
                       <p className="font-mono font-semibold">{currentCP.index + 1}</p>
@@ -662,6 +666,22 @@ export const InteractiveViewer = forwardRef<HTMLDivElement, object>(
                     <div>
                       <span className="text-muted-foreground">Meterset</span>
                       <p className="font-mono font-semibold">{(currentCP.cumulativeMetersetWeight * 100).toFixed(1)}%</p>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">X Jaws</span>
+                      <p className="font-mono font-semibold">
+                        {isJawPresent(currentCP.jawPositions, 'x')
+                          ? `${currentCP.jawPositions.x1.toFixed(1)} / ${currentCP.jawPositions.x2.toFixed(1)}`
+                          : '—'}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">Y Jaws</span>
+                      <p className="font-mono font-semibold">
+                        {isJawPresent(currentCP.jawPositions, 'y')
+                          ? `${currentCP.jawPositions.y1.toFixed(1)} / ${currentCP.jawPositions.y2.toFixed(1)}`
+                          : '—'}
+                      </p>
                     </div>
                   </div>
                 </div>

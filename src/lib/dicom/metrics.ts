@@ -8,6 +8,8 @@ import type {
   RTPlan, 
   Beam, 
   ControlPoint, 
+  JawPositions,
+  MLCAxis,
   PlanMetrics, 
   BeamMetrics, 
   ControlPointMetrics,
@@ -27,6 +29,7 @@ import {
   calculateBeamMeanCentroid,
   calculateControlPointCentroid,
 } from './aperture-centroid';
+import { getAxisJawClip, getMLCAxis, resolveLeafBoundaries } from './jaw-utils';
 
 
 
@@ -140,41 +143,33 @@ function calculateLSVBank(positions: number[], activeMask: boolean[]): number {
 function calculateApertureArea(
   mlcPositions: MLCLeafPositions,
   leafWidths: number[],
-  jawPositions: { x1: number; x2: number; y1: number; y2: number }
+  jawPositions: JawPositions,
+  mlcAxis: MLCAxis = 'X',
+  leafBoundaries?: number[]
 ): number {
   const { bankA, bankB } = mlcPositions;
-  
+
   if (bankA.length === 0 || bankB.length === 0) return 0;
-  
+
   let totalArea = 0;
   const n = Math.min(bankA.length, bankB.length, leafWidths.length || bankA.length);
-  const defaultWidth = 5; // mm
-  const hasXJaw = jawPositions.x1 !== 0 || jawPositions.x2 !== 0;
+  const bounds = resolveLeafBoundaries(n, leafWidths, leafBoundaries);
+  const { travel, stack } = getAxisJawClip(jawPositions, mlcAxis);
 
-  // Compute leaf Y-boundaries (cumulative widths centered at 0)
-  let totalWidth = 0;
-  for (let i = 0; i < n; i++) totalWidth += leafWidths[i] || defaultWidth;
-  let yPos = -totalWidth / 2;
-  
   for (let i = 0; i < n; i++) {
-    const w = leafWidths[i] || defaultWidth;
-    const leafTop = yPos;
-    const leafBot = yPos + w;
-    yPos = leafBot;
-
-    // Clip leaf width to Y-jaw
-    const effWidth = Math.max(0, Math.min(leafBot, jawPositions.y2) - Math.max(leafTop, jawPositions.y1));
+    const sLow = stack ? Math.max(bounds[i], stack[0]) : bounds[i];
+    const sHigh = stack ? Math.min(bounds[i + 1], stack[1]) : bounds[i + 1];
+    const effWidth = sHigh - sLow;
     if (effWidth <= 0) continue;
 
-    // Clip leaf opening to X-jaw
-    const a = hasXJaw ? Math.max(bankA[i], jawPositions.x1) : bankA[i];
-    const b = hasXJaw ? Math.min(bankB[i], jawPositions.x2) : bankB[i];
+    const a = travel ? Math.max(bankA[i], travel[0]) : bankA[i];
+    const b = travel ? Math.min(bankB[i], travel[1]) : bankB[i];
     const gap = b - a;
     if (gap <= 0) continue;
 
     totalArea += gap * effWidth;
   }
-  
+
   return totalArea; // mm²
 }
 
@@ -187,26 +182,16 @@ function calculateApertureArea(
 function calculateAperturePerimeter(
   mlcPositions: MLCLeafPositions,
   leafWidths: number[],
-  jawPositions: { x1: number; x2: number; y1: number; y2: number }
+  jawPositions: JawPositions,
+  mlcAxis: MLCAxis = 'X',
+  leafBoundaries?: number[]
 ): number {
   const { bankA, bankB } = mlcPositions;
   const n = Math.min(bankA.length, bankB.length);
   if (n === 0) return 0;
 
-  // Compute leaf Y-boundaries (cumulative widths centered at 0)
-  let totalWidth = 0;
-  for (let i = 0; i < n; i++) totalWidth += leafWidths[i] || 5;
-  const leafBounds: number[] = [];
-  let yPos = -totalWidth / 2;
-  for (let i = 0; i <= n; i++) {
-    leafBounds.push(yPos);
-    if (i < n) yPos += leafWidths[i] || 5;
-  }
-
-  const jawX1 = jawPositions.x1;
-  const jawX2 = jawPositions.x2;
-  const jawY1 = jawPositions.y1;
-  const jawY2 = jawPositions.y2;
+  const leafBounds = resolveLeafBoundaries(n, leafWidths, leafBoundaries);
+  const { travel, stack } = getAxisJawClip(jawPositions, mlcAxis);
 
   let perimeter = 0;
   let prevOpen = false;
@@ -214,15 +199,13 @@ function calculateAperturePerimeter(
   let prevB = 0;
 
   for (let i = 0; i < n; i++) {
-    // Clip leaf to Y-jaw
-    const leafTop = leafBounds[i];
-    const leafBot = leafBounds[i + 1];
-    const effWidth = Math.max(0, Math.min(leafBot, jawY2) - Math.max(leafTop, jawY1));
+    const sLow = stack ? Math.max(leafBounds[i], stack[0]) : leafBounds[i];
+    const sHigh = stack ? Math.min(leafBounds[i + 1], stack[1]) : leafBounds[i + 1];
+    const effWidth = sHigh - sLow;
     if (effWidth <= 0) { prevOpen = false; continue; }
 
-    // Clip leaf positions to X-jaw
-    const a = Math.max(bankA[i], jawX1);
-    const b = Math.min(bankB[i], jawX2);
+    const a = travel ? Math.max(bankA[i], travel[0]) : bankA[i];
+    const b = travel ? Math.min(bankB[i], travel[1]) : bankB[i];
     const gap = b - a;
 
     if (gap <= 0) {
@@ -290,7 +273,8 @@ function calculateLeafGap(mlcPositions: MLCLeafPositions): number {
  */
 function calculateMAD(
   mlcPositions: MLCLeafPositions,
-  jawPositions?: { x1: number; x2: number; y1: number; y2: number }
+  jawPositions?: JawPositions,
+  mlcAxis: MLCAxis = 'X'
 ): number {
   const { bankA, bankB } = mlcPositions;
   if (bankA.length === 0 || bankB.length === 0) return 0;
@@ -298,9 +282,8 @@ function calculateMAD(
   let totalAsymmetry = 0;
   let openCount = 0;
   // Jaw center as the reference axis (defaults to isocenter if jaws unknown / both 0)
-  const centralAxis = jawPositions
-    ? (jawPositions.x1 + jawPositions.x2) / 2
-    : 0;
+  const travelJaw = jawPositions ? getAxisJawClip(jawPositions, mlcAxis).travel : null;
+  const centralAxis = travelJaw ? (travelJaw[0] + travelJaw[1]) / 2 : 0;
 
   for (let i = 0; i < Math.min(bankA.length, bankB.length); i++) {
     const gap = bankB[i] - bankA[i];
@@ -432,10 +415,12 @@ function checkSmallApertures(
 function calculateApertureIrregularity(
   mlcPositions: MLCLeafPositions,
   leafWidths: number[],
-  jawPositions: { x1: number; x2: number; y1: number; y2: number }
+  jawPositions: JawPositions,
+  mlcAxis: MLCAxis = 'X',
+  leafBoundaries?: number[]
 ): number {
-  const area = calculateApertureArea(mlcPositions, leafWidths, jawPositions);
-  const perimeter = calculateAperturePerimeter(mlcPositions, leafWidths, jawPositions);
+  const area = calculateApertureArea(mlcPositions, leafWidths, jawPositions, mlcAxis, leafBoundaries);
+  const perimeter = calculateAperturePerimeter(mlcPositions, leafWidths, jawPositions, mlcAxis, leafBoundaries);
   
   if (area <= 0) return 1;
   
@@ -519,16 +504,25 @@ function calculateControlPointMetrics(
   previousCP: ControlPoint | null,
   leafWidths: number[],
   leafBoundaries?: number[],
-  patientPosition?: string
+  patientPosition?: string,
+  mlcAxis: MLCAxis = 'X'
 ): ControlPointMetrics {
   const apertureArea = calculateApertureArea(
     currentCP.mlcPositions,
     leafWidths,
-    currentCP.jawPositions
+    currentCP.jawPositions,
+    mlcAxis,
+    leafBoundaries
   );
   
   const lsv = calculateLSV(currentCP.mlcPositions, leafWidths);
-  const aperturePerimeter = calculateAperturePerimeter(currentCP.mlcPositions, leafWidths, currentCP.jawPositions);
+  const aperturePerimeter = calculateAperturePerimeter(
+    currentCP.mlcPositions,
+    leafWidths,
+    currentCP.jawPositions,
+    mlcAxis,
+    leafBoundaries
+  );
   const smallApertureFlags = checkSmallApertures(currentCP.mlcPositions);
   
   let leafTravel = 0;
@@ -548,7 +542,8 @@ function calculateControlPointMetrics(
     currentCP,
     leafWidths,
     leafBoundaries,
-    patientPosition
+    patientPosition,
+    mlcAxis
   );
   
   return {
@@ -685,6 +680,7 @@ function calculateBeamMetrics(
   
   const nPairs = beam.numberOfLeaves || beam.mlcLeafWidths.length || 60;
   const leafBounds = getEffectiveLeafBoundaries(beam);
+  const mlcAxis = getMLCAxis(beam);
   const nCPs = beam.controlPoints.length;
   const nCA = nCPs - 1;
   
@@ -699,7 +695,8 @@ function calculateBeamMetrics(
         prevCP,
         beam.mlcLeafWidths,
         leafBounds,
-        beam.patientPosition
+        beam.patientPosition,
+        mlcAxis
       )
     );
   }
@@ -753,7 +750,7 @@ function calculateBeamMetrics(
     totalMetersetWeight += weight;
     
     const lg = calculateLeafGap(cp.mlcPositions);
-    const mad = calculateMAD(cp.mlcPositions, cp.jawPositions);
+    const mad = calculateMAD(cp.mlcPositions, cp.jawPositions, mlcAxis);
     const perimeter = cpm.aperturePerimeter || 0;
     const efs = calculateEFS(cpm.apertureArea, perimeter);
     const tg = calculateTongueAndGroove(cp.mlcPositions, beam.mlcLeafWidths);
@@ -764,7 +761,7 @@ function calculateBeamMetrics(
       weightedMAD += mad * weight;
       weightedEFS += efs * weight;
       weightedTG += tg * weight;
-      const ai = calculateApertureIrregularity(cp.mlcPositions, beam.mlcLeafWidths, cp.jawPositions);
+      const ai = calculateApertureIrregularity(cp.mlcPositions, beam.mlcLeafWidths, cp.jawPositions, mlcAxis, leafBounds);
       weightedPI += ai * weight;
       // Per-CP Edge Metric: P / (2A), ComplexityCalc definition
       const cpArea = cpm.apertureArea;
@@ -779,9 +776,9 @@ function calculateBeamMetrics(
       weightedSAS5 += sas5Frac * weight;
       weightedSAS10 += sas10Frac * weight;
       weightedSAS20 += sas20Frac * weight;
-      // BJAR: aperture area / jaw area (both mm²), MU-weighted
+      // BJAR: aperture area / jaw area (both cm²), MU-weighted in [0, 1]
       if (jawArea > 0) {
-        weightedBJAR += (cpm.apertureArea / jawArea) * weight;
+        weightedBJAR += (cpm.apertureArea / (jawArea * 100)) * weight;
       }
     }
     if (cpm.apertureArea > 0) {
@@ -811,24 +808,31 @@ function calculateBeamMetrics(
         gaps[k] = midB[k] - midA[k];
       }
       
-      const midJawY1 = (cp1.jawPositions.y1 + cp2.jawPositions.y1) / 2;
-      const midJawY2 = (cp1.jawPositions.y2 + cp2.jawPositions.y2) / 2;
+      // Perpendicular jaw clipping the leaf stack: Y jaws for MLCX, X jaws for MLCY
+      const midStackJaw1 =
+        mlcAxis === 'Y'
+          ? (cp1.jawPositions.x1 + cp2.jawPositions.x1) / 2
+          : (cp1.jawPositions.y1 + cp2.jawPositions.y1) / 2;
+      const midStackJaw2 =
+        mlcAxis === 'Y'
+          ? (cp1.jawPositions.x2 + cp2.jawPositions.x2) / 2
+          : (cp1.jawPositions.y2 + cp2.jawPositions.y2) / 2;
       
       // Active leaves
       const active = determineActiveLeaves(
-        Array.from(gaps), leafBounds, midJawY1, midJawY2, planMinGap
+        Array.from(gaps), leafBounds, midStackJaw1, midStackJaw2, planMinGap
       );
       
-      // Area with Y-jaw clipping
+      // Area with stack-jaw clipping
       const area = calculateAreaCA(
-        Array.from(midA), Array.from(midB), leafBounds, midJawY1, midJawY2, active
+        Array.from(midA), Array.from(midB), leafBounds, midStackJaw1, midStackJaw2, active
       );
       caAreas.push(area);
       
       // Track per-leaf max contribution for union A_max
       for (let k = 0; k < n; k++) {
         if (active[k]) {
-          const effW = Math.max(0, Math.min(leafBounds[k + 1], midJawY2) - Math.max(leafBounds[k], midJawY1));
+          const effW = Math.max(0, Math.min(leafBounds[k + 1], midStackJaw2) - Math.max(leafBounds[k], midStackJaw1));
           const contrib = gaps[k] * effW;
           if (contrib > perLeafMaxContrib[k]) perLeafMaxContrib[k] = contrib;
         }

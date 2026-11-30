@@ -1,5 +1,7 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
+import type { MLCAxis } from '@/lib/dicom/types';
+import { resolveLeafBoundaries } from '@/lib/dicom/jaw-utils';
 
 /** Iso-plane mm -> scene metres at the MLC plane (0.45 m from source, SAD 1 m). */
 export const MLC_PLANE_SCALE = 0.00045;
@@ -10,43 +12,64 @@ interface MlcLeaves3DProps {
   bankA: number[];
   bankB: number[];
   leafWidths: number[];
+  leafBoundaries?: number[];
+  mlcAxis?: MLCAxis;
   colorA: string;
   colorB: string;
 }
 
-export function MlcLeaves3D({ bankA, bankB, leafWidths, colorA, colorB }: MlcLeaves3DProps) {
+export function MlcLeaves3D({
+  bankA,
+  bankB,
+  leafWidths,
+  leafBoundaries,
+  mlcAxis = 'X',
+  colorA,
+  colorB,
+}: MlcLeaves3DProps) {
   const n = Math.min(bankA.length, bankB.length);
   const refA = useRef<THREE.InstancedMesh>(null);
   const refB = useRef<THREE.InstancedMesh>(null);
   const geometry = useMemo(() => new THREE.BoxGeometry(1, 1, 1), []);
   const offsets = useMemo(() => {
-    const total = leafWidths.slice(0, n).reduce((s, w) => s + w, 0) || n * 5;
-    let y = -total / 2;
+    if (n === 0) return [];
+    const bounds = resolveLeafBoundaries(n, leafWidths, leafBoundaries);
     return Array.from({ length: n }, (_, i) => {
-      const w = leafWidths[i] || 5;
-      const c = y + w / 2;
-      y += w;
-      return { c, w };
+      const low = bounds[i];
+      const high = bounds[i + 1];
+      return { c: (low + high) / 2, w: high - low };
     });
-  }, [leafWidths, n]);
+  }, [leafWidths, leafBoundaries, n]);
 
   useLayoutEffect(() => {
     const m = new THREE.Matrix4();
     const s = MLC_PLANE_SCALE;
+    const q = new THREE.Quaternion();
     offsets.forEach(({ c, w }, i) => {
-      // Leaf pair index runs along IEC Y (toward the gantry = scene -z).
-      const z = -c * s;
       const depth = Math.max(w - 0.4, 0.5) * s;
-      const ax = (bankA[i] - LEAF_LENGTH_MM / 2) * s;
-      m.compose(new THREE.Vector3(ax, 0, z), new THREE.Quaternion(), new THREE.Vector3(LEAF_LENGTH_MM * s, LEAF_HEIGHT, depth));
-      refA.current?.setMatrixAt(i, m);
-      const bx = (bankB[i] + LEAF_LENGTH_MM / 2) * s;
-      m.compose(new THREE.Vector3(bx, 0, z), new THREE.Quaternion(), new THREE.Vector3(LEAF_LENGTH_MM * s, LEAF_HEIGHT, depth));
-      refB.current?.setMatrixAt(i, m);
+      if (mlcAxis === 'Y') {
+        // MLCY (e.g. Elekta Unity): leaves stack along IEC X (scene +x) and travel along IEC Y (scene -z).
+        const x = c * s;
+        const az = -(bankA[i] - LEAF_LENGTH_MM / 2) * s;
+        m.compose(new THREE.Vector3(x, 0, az), q, new THREE.Vector3(depth, LEAF_HEIGHT, LEAF_LENGTH_MM * s));
+        refA.current?.setMatrixAt(i, m);
+        const bz = -(bankB[i] + LEAF_LENGTH_MM / 2) * s;
+        m.compose(new THREE.Vector3(x, 0, bz), q, new THREE.Vector3(depth, LEAF_HEIGHT, LEAF_LENGTH_MM * s));
+        refB.current?.setMatrixAt(i, m);
+      } else {
+        // MLCX: leaves stack along IEC Y (scene -z) and travel along IEC X (scene +x).
+        const z = -c * s;
+        const ax = (bankA[i] - LEAF_LENGTH_MM / 2) * s;
+        m.compose(new THREE.Vector3(ax, 0, z), q, new THREE.Vector3(LEAF_LENGTH_MM * s, LEAF_HEIGHT, depth));
+        refA.current?.setMatrixAt(i, m);
+        const bx = (bankB[i] + LEAF_LENGTH_MM / 2) * s;
+        m.compose(new THREE.Vector3(bx, 0, z), q, new THREE.Vector3(LEAF_LENGTH_MM * s, LEAF_HEIGHT, depth));
+        refB.current?.setMatrixAt(i, m);
+      }
     });
     if (refA.current) refA.current.instanceMatrix.needsUpdate = true;
     if (refB.current) refB.current.instanceMatrix.needsUpdate = true;
-  }, [bankA, bankB, offsets]);
+  }, [bankA, bankB, offsets, mlcAxis]);
 
   if (n === 0) return null;
   return (

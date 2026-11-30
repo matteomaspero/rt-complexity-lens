@@ -138,110 +138,75 @@ def _parse_mlc_positions(cp_ds: Dataset, beam_ds: Dataset) -> MLCLeafPositions:
     return result
 
 
-def _parse_jaw_positions(cp_ds: Dataset) -> JawPositions:
-    """Parse jaw positions from control point."""
-    result = JawPositions()
-    
+def _parse_jaw_positions(cp_ds: Dataset) -> Tuple[float, float, float, float, bool, bool]:
+    """Parse jaw positions from control point: (x1, x2, y1, y2, found_x, found_y)."""
+    x1 = x2 = y1 = y2 = 0.0
+    found_x = found_y = False
+
     try:
         bldp_seq = getattr(cp_ds, "BeamLimitingDevicePositionSequence", None)
         if bldp_seq is None:
-            return result
-        
+            return (x1, x2, y1, y2, found_x, found_y)
+
         for item in bldp_seq:
-            device_type = _get_string(item, "RTBeamLimitingDeviceType")
+            device_type = _get_string(item, "RTBeamLimitingDeviceType").strip().upper()
             positions = _get_float_array(item, "LeafJawPositions")
-            
+
             if device_type in ("X", "ASYMX") and len(positions) >= 2:
-                result.x1 = positions[0]
-                result.x2 = positions[1]
+                x1, x2 = positions[0], positions[1]
+                found_x = True
             elif device_type in ("Y", "ASYMY") and len(positions) >= 2:
-                result.y1 = positions[0]
-                result.y2 = positions[1]
+                y1, y2 = positions[0], positions[1]
+                found_y = True
     except Exception:
         pass
-    
-    return result
+
+    return (x1, x2, y1, y2, found_x, found_y)
 
 
-def _derive_jaw_positions_from_mlc(
-    mlc_positions: MLCLeafPositions,
-    beam_ds: Dataset
-) -> Optional[JawPositions]:
-    """
-    Derive jaw positions from MLC and beam limiting device for Elekta Monaco plans.
-    
-    Monaco plans often lack explicit ASYMX/ASYMY jaw positions. This function:
-    1. Derives X jaw extent from open MLC leaf positions (filtering out closed leaves)
-    2. Derives Y jaw extent from active leaf boundaries
-    
-    Returns: JawPositions if derivation successful, None otherwise
-    """
-    if len(mlc_positions.bank_a) == 0 or len(mlc_positions.bank_b) == 0:
-        return None
-    
-    OPEN_LEAF_THRESHOLD = 0.5  # mm - minimum opening to consider leaf "open"
-    
-    # Step 1: Derive X extent from open leaf pairs
-    open_leaf_pairs = [
-        (mlc_positions.bank_a[i], mlc_positions.bank_b[i])
-        for i in range(len(mlc_positions.bank_a))
-        if mlc_positions.bank_b[i] - mlc_positions.bank_a[i] > OPEN_LEAF_THRESHOLD
-    ]
-    
-    if len(open_leaf_pairs) < 2:
-        return None  # Need at least 2 open leaves for reasonable derivation
-    
-    mlc_min = min(pair[0] for pair in open_leaf_pairs)
-    mlc_max = max(pair[1] for pair in open_leaf_pairs)
-    
-    if mlc_max - mlc_min <= 1:
-        return None  # Field too small or invalid
-    
-    result = JawPositions(x1=mlc_min, x2=mlc_max)
-    
-    # Step 2: Derive Y extent from leaf position boundaries
-    open_leaf_indices = [
-        i for i in range(len(mlc_positions.bank_a))
-        if mlc_positions.bank_b[i] - mlc_positions.bank_a[i] > OPEN_LEAF_THRESHOLD
-    ]
-    
-    if len(open_leaf_indices) >= 2:
-        try:
-            bld_seq = getattr(beam_ds, "BeamLimitingDeviceSequence", None)
-            if bld_seq:
-                # Some plans (e.g. MRIdian) have multiple MLCX entries with
-                # different boundary arrays. Prefer the one whose leaf count
-                # matches the actual MLC bank length to avoid using an
-                # unrelated definition.
-                candidates = []
-                for item in bld_seq:
-                    device_type = _get_string(item, "RTBeamLimitingDeviceType")
-                    if device_type in ("MLCX", "MLCY"):
-                        boundaries = _get_float_array(item, "LeafPositionBoundaries")
-                        if len(boundaries) > 1:
-                            matches = (len(boundaries) - 1) == len(mlc_positions.bank_a)
-                            candidates.append((boundaries, matches))
-                chosen = next((c[0] for c in candidates if c[1]), None)
-                if chosen is None and candidates:
-                    chosen = candidates[0][0]
-                if chosen is not None:
-                    min_leaf_idx = min(open_leaf_indices)
-                    max_leaf_idx = max(open_leaf_indices)
-                    y1 = chosen[min_leaf_idx]
-                    y2 = chosen[max_leaf_idx + 1]
-                    if y2 - y1 > 1:
-                        result.y1 = y1
-                        result.y2 = y2
-        except Exception:
-            pass
-    
-    return result
+def _find_matching_leaf_boundaries(
+    beam_ds: Dataset,
+    leaf_count: int,
+    fallback_boundaries: List[float],
+    fallback_widths: List[float],
+) -> List[float]:
+    try:
+        bld_seq = getattr(beam_ds, "BeamLimitingDeviceSequence", None)
+        if bld_seq:
+            candidates = []
+            for item in bld_seq:
+                device_type = _get_string(item, "RTBeamLimitingDeviceType").strip().upper()
+                if device_type in ("MLCX", "MLCY"):
+                    boundaries = _get_float_array(item, "LeafPositionBoundaries")
+                    if len(boundaries) > 1:
+                        candidates.append((boundaries, (len(boundaries) - 1) == leaf_count))
+            chosen = next((c[0] for c in candidates if c[1]), None)
+            if chosen is None and candidates:
+                chosen = candidates[0][0]
+            if chosen is not None:
+                return chosen
+    except Exception:
+        pass
+    if fallback_boundaries and len(fallback_boundaries) == leaf_count + 1:
+        return fallback_boundaries
+    widths = fallback_widths if len(fallback_widths) == leaf_count else [5.0] * leaf_count
+    total = sum(w or 5.0 for w in widths)
+    bounds: List[float] = []
+    pos = -total / 2.0
+    for i in range(leaf_count + 1):
+        bounds.append(pos)
+        if i < leaf_count:
+            pos += widths[i] or 5.0
+    return bounds
 
 
 def _parse_control_point(
     cp_ds: Dataset,
     beam_ds: Dataset,
     index: int,
+    mlc_axis: str = "X",
+    beam_leaf_boundaries: Optional[List[float]] = None,
+    beam_leaf_widths: Optional[List[float]] = None,
     previous_cp: Optional[ControlPoint] = None
 ) -> ControlPoint:
     """Parse a single control point with attribute inheritance."""
@@ -282,24 +247,82 @@ def _parse_control_point(
     if len(mlc_positions.bank_a) == 0 and previous_cp:
         mlc_positions = previous_cp.mlc_positions
     
-    # Parse jaw positions (may inherit from previous CP)
-    # Matches TS logic: inherit ALL jaws when x1==0 && x2==0
-    jaw_positions = _parse_jaw_positions(cp_ds)
-    if jaw_positions.x1 == 0 and jaw_positions.x2 == 0 and previous_cp:
-        jaw_positions = previous_cp.jaw_positions
-    
-    # For Elekta/Monaco plans that lack X jaws, derive X from MLC positions
-    # Only derive if X jaws are still zero after parsing and inheritance
-    if jaw_positions.x1 == 0 and jaw_positions.x2 == 0 and len(mlc_positions.bank_a) > 0:
-        derived_jaws = _derive_jaw_positions_from_mlc(mlc_positions, beam_ds)
-        if derived_jaws:
-            # Override ONLY the X jaws, preserve Y jaws from parsed/inherited values
-            jaw_positions.x1 = derived_jaws.x1
-            jaw_positions.x2 = derived_jaws.x2
-            # Also override Y if derived successfully (only when Y still at default 0)
-            if jaw_positions.y1 == 0 and jaw_positions.y2 == 0 and derived_jaws.y1 != 0:
-                jaw_positions.y1 = derived_jaws.y1
-                jaw_positions.y2 = derived_jaws.y2
+    # Parse jaw positions, carrying X and Y pairs forward independently
+    raw_x1, raw_x2, raw_y1, raw_y2, found_x, found_y = _parse_jaw_positions(cp_ds)
+    prev_jaws = previous_cp.jaw_positions if previous_cp else None
+
+    x1 = x2 = 0.0
+    present_x = False
+    derived_x = False
+    if found_x:
+        x1, x2, present_x = raw_x1, raw_x2, True
+    elif prev_jaws and prev_jaws.present_x:
+        x1, x2, present_x = prev_jaws.x1, prev_jaws.x2, True
+
+    y1 = y2 = 0.0
+    present_y = False
+    derived_y = False
+    if found_y:
+        y1, y2, present_y = raw_y1, raw_y2, True
+    elif prev_jaws and prev_jaws.present_y:
+        y1, y2, present_y = prev_jaws.y1, prev_jaws.y2, True
+
+    # Derive any missing jaw pair from open MLC leaves along the appropriate IEC axis.
+    n_leaves = min(len(mlc_positions.bank_a), len(mlc_positions.bank_b))
+    if (not present_x or not present_y) and n_leaves > 0:
+        OPEN_LEAF_THRESHOLD = 0.5
+        boundaries = _find_matching_leaf_boundaries(
+            beam_ds,
+            n_leaves,
+            beam_leaf_boundaries or [],
+            beam_leaf_widths or [],
+        )
+        stack_jaw: Optional[Tuple[float, float]] = (
+            (x1, x2) if present_x else None
+        ) if mlc_axis == "Y" else (
+            (y1, y2) if present_y else None
+        )
+        open_leaves = []
+        for i in range(n_leaves):
+            a = mlc_positions.bank_a[i]
+            b = mlc_positions.bank_b[i]
+            if b - a <= OPEN_LEAF_THRESHOLD:
+                continue
+            if stack_jaw is not None and i + 1 < len(boundaries):
+                if boundaries[i + 1] <= stack_jaw[0] or boundaries[i] >= stack_jaw[1]:
+                    continue
+            open_leaves.append((i, a, b))
+
+        min_required = 1 if stack_jaw is not None else 2
+        if len(open_leaves) >= min_required:
+            travel_min = min(l[1] for l in open_leaves)
+            travel_max = max(l[2] for l in open_leaves)
+            min_idx = open_leaves[0][0]
+            max_idx = open_leaves[-1][0]
+            stack_min = boundaries[min_idx] if min_idx < len(boundaries) else None
+            stack_max = boundaries[max_idx + 1] if max_idx + 1 < len(boundaries) else None
+
+            if mlc_axis == "X":
+                if not present_x and travel_max - travel_min > 1:
+                    x1, x2, derived_x = travel_min, travel_max, True
+                if not present_y and stack_min is not None and stack_max is not None and stack_max - stack_min > 1:
+                    y1, y2, derived_y = stack_min, stack_max, True
+            else:
+                if not present_y and travel_max - travel_min > 1:
+                    y1, y2, derived_y = travel_min, travel_max, True
+                if not present_x and stack_min is not None and stack_max is not None and stack_max - stack_min > 1:
+                    x1, x2, derived_x = stack_min, stack_max, True
+
+    jaw_positions = JawPositions(
+        x1=x1,
+        x2=x2,
+        y1=y1,
+        y2=y2,
+        present_x=present_x,
+        present_y=present_y,
+        derived_x=derived_x,
+        derived_y=derived_y,
+    )
     
     # Isocenter position
     isocenter: Optional[Tuple[float, float, float]] = None
@@ -349,31 +372,27 @@ def _parse_control_point(
     )
 
 
-def _get_leaf_widths(beam_ds: Dataset) -> Tuple[List[float], List[float], int]:
-    """Get MLC leaf widths and boundaries from beam limiting device sequence.
-    
-    Returns: (widths, boundaries, num_pairs)
-        widths: list of N leaf widths in mm
-        boundaries: list of N+1 leaf boundary positions in mm
-        num_pairs: number of leaf pairs
-    """
+def _get_leaf_widths(beam_ds: Dataset) -> Tuple[List[float], List[float], int, str]:
+    """Get MLC leaf widths, boundaries, leaf pair count, and MLC axis ('X' | 'Y')."""
     try:
         bld_seq = getattr(beam_ds, "BeamLimitingDeviceSequence", None)
         if bld_seq is None:
             # Default Millennium 120: 60 pairs × 5mm centered at 0
             widths = [5.0] * 60
             boundaries = [i * 5.0 - 150.0 for i in range(61)]
-            return (widths, boundaries, 60)
+            return (widths, boundaries, 60, "X")
         
-        primary: Optional[Tuple[List[float], List[float], int]] = None
+        primary: Optional[Tuple[List[float], List[float], int, str]] = None
         stacked_widths: List[float] = []
         stacked_boundaries: List[float] = []
         stacked_pairs = 0
+        stacked_axis = "X"
 
         for item in bld_seq:
-            device_type = _get_string(item, "RTBeamLimitingDeviceType")
+            device_type = _get_string(item, "RTBeamLimitingDeviceType").strip().upper()
             if device_type not in ("MLCX", "MLCY", "MLCX1", "MLCX2", "MLCY1", "MLCY2"):
                 continue
+            axis = "Y" if device_type.startswith("MLCY") else "X"
             num_pairs = _get_int(item, "NumberOfLeafJawPairs")
             boundaries = _get_float_array(item, "LeafPositionBoundaries")
             widths = [abs(boundaries[i] - boundaries[i - 1]) for i in range(1, len(boundaries))]
@@ -381,8 +400,9 @@ def _get_leaf_widths(beam_ds: Dataset) -> Tuple[List[float], List[float], int]:
                 # First MLCX/MLCY wins (matches legacy behavior for MRIdian-style
                 # plans that emit multiple MLCX definitions).
                 if primary is None:
-                    primary = (widths, boundaries, num_pairs or len(widths))
+                    primary = (widths, boundaries, num_pairs or len(widths), axis)
             else:
+                stacked_axis = axis
                 stacked_widths.extend(widths)
                 if not stacked_boundaries:
                     stacked_boundaries = list(boundaries)
@@ -396,14 +416,14 @@ def _get_leaf_widths(beam_ds: Dataset) -> Tuple[List[float], List[float], int]:
         if primary is not None:
             return primary
         if stacked_widths:
-            return (stacked_widths, stacked_boundaries, stacked_pairs or len(stacked_widths))
+            return (stacked_widths, stacked_boundaries, stacked_pairs or len(stacked_widths), stacked_axis)
     except Exception:
         pass
     
     # Default: Varian Millennium 120 leaf configuration
     widths = [5.0] * 60
     boundaries = [i * 5.0 - 150.0 for i in range(61)]
-    return (widths, boundaries, 60)
+    return (widths, boundaries, 60, "X")
 
 
 def _parse_fluence_mode(beam_ds: Dataset) -> Tuple[Optional[str], Optional[str], bool]:
@@ -486,7 +506,7 @@ def _parse_beam(
         else None
     ) or default_patient_position
     
-    leaf_widths, leaf_boundaries, num_leaves = _get_leaf_widths(beam_ds)
+    leaf_widths, leaf_boundaries, num_leaves, mlc_axis = _get_leaf_widths(beam_ds)
     
     # Parse control points
     control_points: List[ControlPoint] = []
@@ -504,7 +524,9 @@ def _parse_beam(
                     nominal_beam_energy = energy
             
             previous_cp = control_points[i - 1] if i > 0 else None
-            cp = _parse_control_point(cp_item, beam_ds, i, previous_cp)
+            cp = _parse_control_point(
+                cp_item, beam_ds, i, mlc_axis, leaf_boundaries, leaf_widths, previous_cp
+            )
             control_points.append(cp)
     
     # Fluence mode (3002,0050) — authoritative FFF flag
@@ -567,6 +589,7 @@ def _parse_beam(
         mlc_leaf_widths=leaf_widths,
         mlc_leaf_boundaries=leaf_boundaries,
         number_of_leaves=num_leaves,
+        mlc_axis=mlc_axis,
         nominal_beam_energy=nominal_beam_energy,
         energy_label=energy_label,
         fluence_mode=fluence_mode,

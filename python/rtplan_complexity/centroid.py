@@ -115,6 +115,7 @@ def calculate_aperture_centroid_bev(
     leaf_widths: Sequence[float],
     jaw_positions: JawPositions,
     leaf_boundaries: Optional[Sequence[float]] = None,
+    mlc_axis: str = "X",
 ) -> Optional[Point2D]:
     """Area-weighted centroid (x, y) in mm of the open aperture in the BEV/MLC plane."""
     bank_a = mlc_positions.bank_a
@@ -124,30 +125,36 @@ def calculate_aperture_centroid_bev(
         return None
 
     bounds = _resolve_leaf_boundaries(n, leaf_widths, leaf_boundaries)
-    has_x_jaw = jaw_positions.x1 != 0.0 or jaw_positions.x2 != 0.0
-    has_y_jaw = jaw_positions.y1 != 0.0 or jaw_positions.y2 != 0.0
+    axis = (mlc_axis or "X").upper()
+    travel_jaw, stack_jaw = jaw_positions.axis_clip(axis)
 
     total_area = 0.0
     sum_x = 0.0
     sum_y = 0.0
 
     for i in range(n):
-        y_low = max(bounds[i], jaw_positions.y1) if has_y_jaw else bounds[i]
-        y_high = min(bounds[i + 1], jaw_positions.y2) if has_y_jaw else bounds[i + 1]
-        dy = y_high - y_low
-        if dy <= 0.0:
+        s_low = max(bounds[i], stack_jaw[0]) if stack_jaw else bounds[i]
+        s_high = min(bounds[i + 1], stack_jaw[1]) if stack_jaw else bounds[i + 1]
+        ds = s_high - s_low
+        if ds <= 0.0:
             continue
 
-        a = max(bank_a[i], jaw_positions.x1) if has_x_jaw else bank_a[i]
-        b = min(bank_b[i], jaw_positions.x2) if has_x_jaw else bank_b[i]
-        dx = b - a
-        if dx <= 0.0:
+        a = max(bank_a[i], travel_jaw[0]) if travel_jaw else bank_a[i]
+        b = min(bank_b[i], travel_jaw[1]) if travel_jaw else bank_b[i]
+        dt = b - a
+        if dt <= 0.0:
             continue
 
-        area = dx * dy
+        area = dt * ds
         total_area += area
-        sum_x += ((a + b) * 0.5) * area
-        sum_y += ((y_low + y_high) * 0.5) * area
+        travel_mid = (a + b) * 0.5
+        stack_mid = (s_low + s_high) * 0.5
+        if axis == "Y":
+            sum_x += stack_mid * area
+            sum_y += travel_mid * area
+        else:
+            sum_x += travel_mid * area
+            sum_y += stack_mid * area
 
     if total_area <= 0.0:
         return None
@@ -199,6 +206,7 @@ def calculate_control_point_centroid(
     leaf_widths: Sequence[float],
     leaf_boundaries: Optional[Sequence[float]] = None,
     patient_position: Optional[str] = None,
+    mlc_axis: str = "X",
 ) -> Tuple[Optional[Point2D], Optional[Point3D]]:
     """Compute (centroid_bev, centroid_patient) for a control point."""
     centroid_bev = calculate_aperture_centroid_bev(
@@ -206,6 +214,7 @@ def calculate_control_point_centroid(
         leaf_widths,
         cp.jaw_positions,
         leaf_boundaries,
+        mlc_axis,
     )
     if centroid_bev is None or cp.isocenter_position is None:
         return (centroid_bev, None)

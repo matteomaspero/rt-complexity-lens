@@ -1,5 +1,16 @@
 import * as dicomParser from 'dicom-parser';
-import type { RTPlan, Beam, ControlPoint, FractionGroup, MLCLeafPositions, DoseReference, Structure } from './types';
+import type {
+  RTPlan,
+  Beam,
+  ControlPoint,
+  FractionGroup,
+  JawPositions,
+  MLCAxis,
+  MLCLeafPositions,
+  DoseReference,
+  Structure,
+} from './types';
+import { resolveLeafBoundaries } from './jaw-utils';
 
 // DICOM Tags for RT Plan
 const TAGS = {
@@ -187,43 +198,86 @@ function parseMLCPositions(
   return result;
 }
 
-function parseJawPositions(dataSet: dicomParser.DataSet): { x1: number; x2: number; y1: number; y2: number } {
-  const result = { x1: 0, x2: 0, y1: 0, y2: 0 };
-  
+interface ParsedRawJaws {
+  x1: number;
+  x2: number;
+  y1: number;
+  y2: number;
+  foundX: boolean;
+  foundY: boolean;
+}
+
+function parseJawPositions(dataSet: dicomParser.DataSet): ParsedRawJaws {
+  const result: ParsedRawJaws = { x1: 0, x2: 0, y1: 0, y2: 0, foundX: false, foundY: false };
+
   try {
     const bldpSeq = dataSet.elements[TAGS.BeamLimitingDevicePositionSequence];
     if (!bldpSeq || !bldpSeq.items) return result;
-    
+
     for (const item of bldpSeq.items) {
       const itemDataSet = item.dataSet;
       if (!itemDataSet) continue;
-      
-      const deviceType = getString(itemDataSet, TAGS.RTBeamLimitingDeviceType);
+
+      const deviceType = getString(itemDataSet, TAGS.RTBeamLimitingDeviceType).trim().toUpperCase();
       const positions = getFloatArray(itemDataSet, TAGS.LeafJawPositions);
-      
+
       if (deviceType === 'X' || deviceType === 'ASYMX') {
         if (positions.length >= 2) {
           result.x1 = positions[0];
           result.x2 = positions[1];
+          result.foundX = true;
         }
       } else if (deviceType === 'Y' || deviceType === 'ASYMY') {
         if (positions.length >= 2) {
           result.y1 = positions[0];
           result.y2 = positions[1];
+          result.foundY = true;
         }
       }
     }
   } catch {
     // Silent fallback - jaw positions will use zero defaults
   }
-  
+
   return result;
+}
+
+function findMatchingLeafBoundaries(
+  beamDataSet: dicomParser.DataSet,
+  leafCount: number,
+  fallbackBoundaries: number[],
+  fallbackWidths: number[]
+): number[] {
+  const bldSeq = beamDataSet.elements[TAGS.BeamLimitingDeviceSequence];
+  if (bldSeq?.items) {
+    const candidates: { boundaries: number[]; matches: boolean }[] = [];
+    for (const item of bldSeq.items) {
+      const itemDS = item.dataSet;
+      if (!itemDS) continue;
+      const deviceType = getString(itemDS, TAGS.RTBeamLimitingDeviceType).trim().toUpperCase();
+      if (deviceType === 'MLCX' || deviceType === 'MLCY') {
+        const boundaries = getFloatArray(itemDS, TAGS.LeafPositionBoundaries);
+        if (boundaries.length > 1) {
+          candidates.push({
+            boundaries,
+            matches: boundaries.length - 1 === leafCount,
+          });
+        }
+      }
+    }
+    const chosen = candidates.find(c => c.matches) ?? candidates[0];
+    if (chosen) return chosen.boundaries;
+  }
+  return resolveLeafBoundaries(leafCount, fallbackWidths, fallbackBoundaries);
 }
 
 function parseControlPoint(
   cpDataSet: dicomParser.DataSet,
   beamDataSet: dicomParser.DataSet,
   index: number,
+  mlcAxis: MLCAxis,
+  beamLeafBoundaries: number[],
+  beamLeafWidths: number[],
   previousCP?: ControlPoint
 ): ControlPoint {
   const gantryAngle = getFloat(cpDataSet, TAGS.GantryAngle);
@@ -243,75 +297,114 @@ function parseControlPoint(
     mlcPositions = previousCP.mlcPositions;
   }
   
-  // Parse jaw positions (may inherit from previous CP)
-  let jawPositions = parseJawPositions(cpDataSet);
-  if (jawPositions.x1 === 0 && jawPositions.x2 === 0 && previousCP) {
-    jawPositions = previousCP.jawPositions;
+  // Parse jaw positions, carrying X and Y pairs forward independently
+  const rawJaws = parseJawPositions(cpDataSet);
+  const prevJaws = previousCP?.jawPositions;
+
+  let x1 = 0;
+  let x2 = 0;
+  let presentX = false;
+  let derivedX = false;
+
+  if (rawJaws.foundX) {
+    x1 = rawJaws.x1;
+    x2 = rawJaws.x2;
+    presentX = true;
+  } else if (prevJaws?.present?.x) {
+    x1 = prevJaws.x1;
+    x2 = prevJaws.x2;
+    presentX = true;
   }
-  
-  // For Elekta/Monaco plans that lack X jaws (ASYMX), derive X extent from MLC positions
-  // so that the collimator viewer can display a meaningful field rectangle
-  if (jawPositions.x1 === 0 && jawPositions.x2 === 0 && mlcPositions.bankA.length > 0) {
-    // Filter to only OPEN leaf pairs (where bankB[i] - bankA[i] > threshold)
-    // to avoid using closed leaves at field periphery
-    const OPEN_LEAF_THRESHOLD = 0.5; // mm - minimum opening to consider leaf "open"
-    const openLeafPairs = mlcPositions.bankA
-      .map((a, i) => ({ a, b: mlcPositions.bankB[i] }))
-      .filter(pair => pair.b - pair.a > OPEN_LEAF_THRESHOLD);
-    
-    // Only apply derivation if at least 2 leaves are open
-    if (openLeafPairs.length >= 2) {
-      const mlcMin = Math.min(...openLeafPairs.map(p => p.a));
-      const mlcMax = Math.max(...openLeafPairs.map(p => p.b));
-      // Additional safety check: field opening should be > 1mm
-      if (mlcMax - mlcMin > 1) {
-        jawPositions = { ...jawPositions, x1: mlcMin, x2: mlcMax };
-      }
-    }
+
+  let y1 = 0;
+  let y2 = 0;
+  let presentY = false;
+  let derivedY = false;
+
+  if (rawJaws.foundY) {
+    y1 = rawJaws.y1;
+    y2 = rawJaws.y2;
+    presentY = true;
+  } else if (prevJaws?.present?.y) {
+    y1 = prevJaws.y1;
+    y2 = prevJaws.y2;
+    presentY = true;
   }
-  
-  // Similarly, if Y jaws are missing, derive from MLC leaf boundaries via beam definition
-  if (jawPositions.y1 === 0 && jawPositions.y2 === 0 && mlcPositions.bankA.length > 0) {
-    // Use beam-level leaf boundaries indexed by open leaves to estimate Y extent
+
+  // Derive any missing jaw pair from open MLC leaves along the appropriate IEC axis.
+  // MLCX: leaves travel along X and stack along Y (ASYMY clips leaf stack).
+  // MLCY (e.g. Elekta Unity): leaves travel along Y and stack along X (ASYMX clips leaf stack).
+  const nLeaves = Math.min(mlcPositions.bankA.length, mlcPositions.bankB.length);
+  if ((!presentX || !presentY) && nLeaves > 0) {
     const OPEN_LEAF_THRESHOLD = 0.5;
-    const openLeafIndices = mlcPositions.bankA
-      .map((a, i) => i)
-      .filter(i => mlcPositions.bankB[i] - mlcPositions.bankA[i] > OPEN_LEAF_THRESHOLD);
-    
-    if (openLeafIndices.length >= 2) {
-      const bldSeq = beamDataSet.elements[TAGS.BeamLimitingDeviceSequence];
-      if (bldSeq && bldSeq.items) {
-        // Some plans (e.g. MRIdian) have multiple MLCX entries with different
-        // boundary arrays. Prefer the one whose leaf count matches the actual
-        // MLC bank length to avoid using an unrelated definition.
-        const candidates: { boundaries: number[]; matches: boolean }[] = [];
-        for (const item of bldSeq.items) {
-          const itemDS = item.dataSet;
-          if (!itemDS) continue;
-          const deviceType = getString(itemDS, TAGS.RTBeamLimitingDeviceType);
-          if (deviceType === 'MLCX' || deviceType === 'MLCY') {
-            const boundaries = getFloatArray(itemDS, TAGS.LeafPositionBoundaries);
-            if (boundaries.length > 1) {
-              candidates.push({
-                boundaries,
-                matches: boundaries.length - 1 === mlcPositions.bankA.length,
-              });
-            }
-          }
+    const boundaries = findMatchingLeafBoundaries(
+      beamDataSet,
+      nLeaves,
+      beamLeafBoundaries,
+      beamLeafWidths
+    );
+    const stackJaw: [number, number] | null =
+      mlcAxis === 'Y'
+        ? (presentX ? [x1, x2] : null)
+        : (presentY ? [y1, y2] : null);
+
+    const openLeaves: { index: number; a: number; b: number }[] = [];
+    for (let i = 0; i < nLeaves; i++) {
+      const a = mlcPositions.bankA[i];
+      const b = mlcPositions.bankB[i];
+      if (b - a <= OPEN_LEAF_THRESHOLD) continue;
+      if (stackJaw && i + 1 < boundaries.length) {
+        if (boundaries[i + 1] <= stackJaw[0] || boundaries[i] >= stackJaw[1]) {
+          continue;
         }
-        const chosen = candidates.find(c => c.matches) ?? candidates[0];
-        if (chosen && openLeafIndices.length > 0) {
-          const minLeafIdx = Math.min(...openLeafIndices);
-          const maxLeafIdx = Math.max(...openLeafIndices);
-          const y1 = chosen.boundaries[minLeafIdx];
-          const y2 = chosen.boundaries[maxLeafIdx + 1];
-          if (y2 !== undefined && y1 !== undefined && y2 - y1 > 1) {
-            jawPositions = { ...jawPositions, y1, y2 };
-          }
+      }
+      openLeaves.push({ index: i, a, b });
+    }
+
+    const minRequired = stackJaw ? 1 : 2;
+    if (openLeaves.length >= minRequired) {
+      const travelMin = Math.min(...openLeaves.map(l => l.a));
+      const travelMax = Math.max(...openLeaves.map(l => l.b));
+      const minIdx = openLeaves[0].index;
+      const maxIdx = openLeaves[openLeaves.length - 1].index;
+      const stackMin = boundaries[minIdx];
+      const stackMax = boundaries[maxIdx + 1];
+
+      if (mlcAxis === 'X') {
+        if (!presentX && travelMax - travelMin > 1) {
+          x1 = travelMin;
+          x2 = travelMax;
+          derivedX = true;
+        }
+        if (!presentY && stackMin !== undefined && stackMax !== undefined && stackMax - stackMin > 1) {
+          y1 = stackMin;
+          y2 = stackMax;
+          derivedY = true;
+        }
+      } else {
+        // MLCY: leaf tips move along Y, leaf stack runs along X
+        if (!presentY && travelMax - travelMin > 1) {
+          y1 = travelMin;
+          y2 = travelMax;
+          derivedY = true;
+        }
+        if (!presentX && stackMin !== undefined && stackMax !== undefined && stackMax - stackMin > 1) {
+          x1 = stackMin;
+          x2 = stackMax;
+          derivedX = true;
         }
       }
     }
   }
+
+  const jawPositions: JawPositions = {
+    x1,
+    x2,
+    y1,
+    y2,
+    present: { x: presentX, y: presentY },
+    derived: { x: derivedX, y: derivedY },
+  };
   
   // Parse isocenter position (may inherit from previous CP)
   let isocenterPosition: [number, number, number] | undefined;
@@ -366,23 +459,27 @@ function parseControlPoint(
   };
 }
 
-function getLeafWidths(beamDataSet: dicomParser.DataSet): { widths: number[]; boundaries: number[]; numLeaves: number } {
+function getLeafWidths(
+  beamDataSet: dicomParser.DataSet
+): { widths: number[]; boundaries: number[]; numLeaves: number; mlcAxis: MLCAxis } {
   try {
     const bldSeq = beamDataSet.elements[TAGS.BeamLimitingDeviceSequence];
-    if (!bldSeq || !bldSeq.items) return { widths: [], boundaries: [], numLeaves: 60 };
+    if (!bldSeq || !bldSeq.items) return { widths: [], boundaries: [], numLeaves: 60, mlcAxis: 'X' };
     
-    let primary: { widths: number[]; boundaries: number[]; numLeaves: number } | null = null;
+    let primary: { widths: number[]; boundaries: number[]; numLeaves: number; mlcAxis: MLCAxis } | null = null;
     const stackedWidths: number[] = [];
     let stackedBoundaries: number[] = [];
     let stackedPairs = 0;
+    let stackedAxis: MLCAxis = 'X';
 
     for (const item of bldSeq.items) {
       const itemDataSet = item.dataSet;
       if (!itemDataSet) continue;
 
-      const deviceType = getString(itemDataSet, TAGS.RTBeamLimitingDeviceType);
+      const deviceType = getString(itemDataSet, TAGS.RTBeamLimitingDeviceType).trim().toUpperCase();
       if (!['MLCX', 'MLCY', 'MLCX1', 'MLCX2', 'MLCY1', 'MLCY2'].includes(deviceType)) continue;
 
+      const axis: MLCAxis = deviceType.startsWith('MLCY') ? 'Y' : 'X';
       const numPairs = getInt(itemDataSet, TAGS.NumberOfLeafJawPairs);
       const boundaries = getFloatArray(itemDataSet, TAGS.LeafPositionBoundaries);
       const widths: number[] = [];
@@ -393,8 +490,9 @@ function getLeafWidths(beamDataSet: dicomParser.DataSet): { widths: number[]; bo
       if (deviceType === 'MLCX' || deviceType === 'MLCY') {
         // First MLCX/MLCY wins (matches legacy behavior for MRIdian-style
         // plans that emit multiple MLCX definitions).
-        if (!primary) primary = { widths, boundaries, numLeaves: numPairs || widths.length };
+        if (!primary) primary = { widths, boundaries, numLeaves: numPairs || widths.length, mlcAxis: axis };
       } else {
+        stackedAxis = axis;
         stackedWidths.push(...widths);
         if (stackedBoundaries.length === 0) {
           stackedBoundaries = [...boundaries];
@@ -414,6 +512,7 @@ function getLeafWidths(beamDataSet: dicomParser.DataSet): { widths: number[]; bo
         widths: stackedWidths,
         boundaries: stackedBoundaries,
         numLeaves: stackedPairs || stackedWidths.length,
+        mlcAxis: stackedAxis,
       };
     }
   } catch {
@@ -428,7 +527,7 @@ function getLeafWidths(beamDataSet: dicomParser.DataSet): { widths: number[]; bo
     defaultBoundaries.push(pos);
     pos += 5;
   }
-  return { widths: defaultWidths, boundaries: defaultBoundaries, numLeaves: 60 };
+  return { widths: defaultWidths, boundaries: defaultBoundaries, numLeaves: 60, mlcAxis: 'X' };
 }
 
 /**
@@ -508,7 +607,7 @@ function parseBeam(
     (refSetupNum !== undefined ? patientSetupMap?.get(refSetupNum) : undefined) ??
     defaultPatientPosition;
   
-  const { widths, boundaries, numLeaves } = getLeafWidths(beamDataSet);
+  const { widths, boundaries, numLeaves, mlcAxis } = getLeafWidths(beamDataSet);
   
   // Parse control points
   const controlPoints: ControlPoint[] = [];
@@ -537,7 +636,7 @@ function parseBeam(
         }
         
         const previousCP = i > 0 ? controlPoints[i - 1] : undefined;
-        const cp = parseControlPoint(cpItem.dataSet, beamDataSet, i, previousCP);
+        const cp = parseControlPoint(cpItem.dataSet, beamDataSet, i, mlcAxis, boundaries, widths, previousCP);
         controlPoints.push(cp);
       }
     }
@@ -596,6 +695,7 @@ function parseBeam(
     mlcLeafWidths: widths,
     mlcLeafBoundaries: boundaries,
     numberOfLeaves: numLeaves,
+    mlcAxis,
     sourceAxisDistance: getFloat(beamDataSet, TAGS.SourceAxisDistance) || undefined,
     nominalBeamEnergy,
     energyLabel,

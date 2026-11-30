@@ -1,11 +1,14 @@
 import { useMemo } from 'react';
-import type { MLCLeafPositions } from '@/lib/dicom/types';
+import type { JawPositions, MLCAxis, MLCLeafPositions } from '@/lib/dicom/types';
 import type { MultiPolygon } from '@/lib/dicom/conformality';
+import { isJawDerived, isJawPresent, resolveLeafBoundaries } from '@/lib/dicom/jaw-utils';
 
 interface MLCApertureViewerProps {
   mlcPositions: MLCLeafPositions;
   leafWidths: number[];
-  jawPositions: { x1: number; x2: number; y1: number; y2: number };
+  leafBoundaries?: number[];
+  mlcAxis?: MLCAxis;
+  jawPositions: JawPositions;
   width?: number;
   height?: number;
   /** Projected target silhouette in the MLC frame (mm at isocentre) */
@@ -18,6 +21,8 @@ interface MLCApertureViewerProps {
 export function MLCApertureViewer({
   mlcPositions,
   leafWidths,
+  leafBoundaries,
+  mlcAxis = 'X',
   jawPositions,
   width = 400,
   height = 300,
@@ -27,94 +32,175 @@ export function MLCApertureViewer({
 }: MLCApertureViewerProps) {
 
   const { bankA, bankB } = mlcPositions;
+  const nLeaves = Math.min(bankA.length, bankB.length);
 
-  // Validate jaw positions
-  const hasValidJaws = 
-    jawPositions.x2 > jawPositions.x1 && 
-    jawPositions.y2 > jawPositions.y1;
+  const hasRealX = isJawPresent(jawPositions, 'x');
+  const hasRealY = isJawPresent(jawPositions, 'y');
+  const hasDerivedX = !hasRealX && isJawDerived(jawPositions, 'x') && jawPositions.x2 > jawPositions.x1;
+  const hasDerivedY = !hasRealY && isJawDerived(jawPositions, 'y') && jawPositions.y2 > jawPositions.y1;
+  const showDerivedBox = !hasRealX && !hasRealY && hasDerivedX && hasDerivedY;
 
-  // Calculate visualization parameters
+  const bounds = useMemo(
+    () => (nLeaves > 0 ? resolveLeafBoundaries(nLeaves, leafWidths, leafBoundaries) : []),
+    [nLeaves, leafWidths, leafBoundaries]
+  );
+
+  // Frame around active leaves, real jaws, target silhouette, and centroid
   const viewBox = useMemo(() => {
-    if (bankA.length === 0 || bankB.length === 0) {
+    if (nLeaves === 0) {
       return { minX: -200, maxX: 200, minY: -200, maxY: 200 };
     }
 
-    // Find the extent of leaf positions (only if jaws are valid)
-    let minX = -200;
-    let maxX = 200;
-    let minY = -200;
-    let maxY = 200;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
 
-    const allPositions = [...bankA, ...bankB];
-    if (hasValidJaws) {
-      minX = Math.min(...allPositions, jawPositions.x1) - 20;
-      maxX = Math.max(...allPositions, jawPositions.x2) + 20;
-    } else {
-      minX = Math.min(...allPositions) - 20;
-      maxX = Math.max(...allPositions) + 20;
+    const includeX = (v: number) => {
+      if (v < minX) minX = v;
+      if (v > maxX) maxX = v;
+    };
+    const includeY = (v: number) => {
+      if (v < minY) minY = v;
+      if (v > maxY) maxY = v;
+    };
+
+    if (hasRealX) {
+      includeX(jawPositions.x1);
+      includeX(jawPositions.x2);
+    }
+    if (hasRealY) {
+      includeY(jawPositions.y1);
+      includeY(jawPositions.y2);
+    }
+    if (showDerivedBox) {
+      includeX(jawPositions.x1);
+      includeX(jawPositions.x2);
+      includeY(jawPositions.y1);
+      includeY(jawPositions.y2);
     }
 
-    // Calculate Y extent based on leaf widths
-    const totalHeight = leafWidths.reduce((sum, w) => sum + w, 0) || bankA.length * 5;
-    minY = -totalHeight / 2 - 20;
-    maxY = totalHeight / 2 + 20;
+    const realStack: [number, number] | null =
+      mlcAxis === 'Y'
+        ? (hasRealX ? [jawPositions.x1, jawPositions.x2] : null)
+        : (hasRealY ? [jawPositions.y1, jawPositions.y2] : null);
+
+    for (let i = 0; i < nLeaves; i++) {
+      if (bankB[i] - bankA[i] <= 0.5) continue;
+      if (realStack && (bounds[i + 1] <= realStack[0] || bounds[i] >= realStack[1])) continue;
+      if (mlcAxis === 'Y') {
+        includeX(bounds[i]);
+        includeX(bounds[i + 1]);
+        includeY(bankA[i]);
+        includeY(bankB[i]);
+      } else {
+        includeX(bankA[i]);
+        includeX(bankB[i]);
+        includeY(bounds[i]);
+        includeY(bounds[i + 1]);
+      }
+    }
 
     // Include the projected target silhouette so it is never clipped out of view
     if (targetOutline) {
       for (const poly of targetOutline) {
         for (const ring of poly) {
           for (const [x, y] of ring) {
-            minX = Math.min(minX, x - 10);
-            maxX = Math.max(maxX, x + 10);
-            minY = Math.min(minY, y - 10);
-            maxY = Math.max(maxY, y + 10);
+            includeX(x);
+            includeY(y);
           }
         }
       }
     }
+    if (apertureCentroid) {
+      includeX(apertureCentroid[0]);
+      includeY(apertureCentroid[1]);
+    }
 
-    return { minX, maxX, minY, maxY };
-  }, [bankA, bankB, leafWidths, jawPositions, hasValidJaws, targetOutline]);
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX)) {
+      minX = -120;
+      maxX = 120;
+    }
+    if (!Number.isFinite(minY) || !Number.isFinite(maxY)) {
+      minY = -120;
+      maxY = 120;
+    }
+
+    const padX = Math.max(25, (maxX - minX) * 0.25);
+    const padY = Math.max(25, (maxY - minY) * 0.25);
+    minX -= padX;
+    maxX += padX;
+    minY -= padY;
+    maxY += padY;
+
+    const minSpan = 90;
+    let spanX = Math.max(minSpan, maxX - minX);
+    let spanY = Math.max(minSpan, maxY - minY);
+    const aspect = width > 0 && height > 0 ? width / height : 1;
+    if (spanX / spanY < aspect) {
+      spanX = spanY * aspect;
+    } else {
+      spanY = spanX / aspect;
+    }
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+
+    return {
+      minX: cx - spanX / 2,
+      maxX: cx + spanX / 2,
+      minY: cy - spanY / 2,
+      maxY: cy + spanY / 2,
+    };
+  }, [
+    nLeaves,
+    bankA,
+    bankB,
+    bounds,
+    mlcAxis,
+    jawPositions,
+    hasRealX,
+    hasRealY,
+    showDerivedBox,
+    targetOutline,
+    apertureCentroid,
+    width,
+    height,
+  ]);
 
 
   // Generate leaf pair rectangles
   const leafPairs = useMemo(() => {
-    if (bankA.length === 0 || bankB.length === 0) return [];
+    if (nLeaves === 0) return [];
 
-    const pairs: Array<{
-      index: number;
-      y: number;
-      height: number;
-      bankAX: number;
-      bankBX: number;
-      opening: number;
-    }> = [];
+    const realStack: [number, number] | null =
+      mlcAxis === 'Y'
+        ? (hasRealX ? [jawPositions.x1, jawPositions.x2] : null)
+        : (hasRealY ? [jawPositions.y1, jawPositions.y2] : null);
 
-    let yPos = -leafWidths.reduce((sum, w) => sum + w, 0) / 2;
-
-    for (let i = 0; i < Math.min(bankA.length, bankB.length); i++) {
-      const leafHeight = leafWidths[i] || 5;
+    return Array.from({ length: nLeaves }, (_, i) => {
+      const low = bounds[i];
+      const high = bounds[i + 1];
       const aPos = bankA[i];
       const bPos = bankB[i];
-
-      pairs.push({
+      const exposed = !realStack || (high > realStack[0] && low < realStack[1]);
+      return {
         index: i,
-        y: yPos,
-        height: leafHeight,
-        bankAX: aPos,
-        bankBX: bPos,
+        low,
+        size: high - low,
+        bankA: aPos,
+        bankB: bPos,
         opening: bPos - aPos,
-      });
+        exposed,
+      };
+    });
+  }, [nLeaves, bounds, bankA, bankB, mlcAxis, hasRealX, hasRealY, jawPositions]);
 
-      yPos += leafHeight;
-    }
+  const vbWidth = viewBox.maxX - viewBox.minX;
+  const vbHeight = viewBox.maxY - viewBox.minY;
+  const unit = Math.max(vbWidth, vbHeight) / 220;
+  const viewBoxStr = `${viewBox.minX} ${viewBox.minY} ${vbWidth} ${vbHeight}`;
 
-    return pairs;
-  }, [bankA, bankB, leafWidths]);
-
-  const viewBoxStr = `${viewBox.minX} ${viewBox.minY} ${viewBox.maxX - viewBox.minX} ${viewBox.maxY - viewBox.minY}`;
-
-  if (bankA.length === 0 || bankB.length === 0) {
+  if (nLeaves === 0) {
     return (
       <div 
         className="flex items-center justify-center rounded-md border bg-muted/50"
@@ -125,75 +211,216 @@ export function MLCApertureViewer({
     );
   }
 
+  const jawLegendLabel =
+    hasRealX && hasRealY
+      ? 'Jaws (X & Y)'
+      : hasRealX
+        ? 'X jaws'
+        : hasRealY
+          ? 'Y jaws'
+          : showDerivedBox
+            ? 'Derived from MLC'
+            : null;
+
+  const legendRows =
+    2 +
+    (jawLegendLabel ? 1 : 0) +
+    (targetOutline && targetOutline.length > 0 ? 1 : 0) +
+    (apertureCentroid ? 1 : 0);
+  const rowStep = 11 * unit;
+  let legendRowIdx = 0;
+
   return (
     <svg
       width={width}
       height={height}
       viewBox={viewBoxStr}
       className="rounded-md border bg-card"
+      data-mlc-axis={mlcAxis}
     >
       {/* Background */}
       <rect
         x={viewBox.minX}
         y={viewBox.minY}
-        width={viewBox.maxX - viewBox.minX}
-        height={viewBox.maxY - viewBox.minY}
+        width={vbWidth}
+        height={vbHeight}
         className="fill-muted/30"
       />
 
       {/* Geometry is flipped vertically so cranial (+Y in the MLC frame) is up */}
       <g transform={`translate(0, ${viewBox.minY + viewBox.maxY}) scale(1, -1)`}>
-        {/* Jaw outline (only when jaw data is available) */}
-        {hasValidJaws && (
+        {/* Leaf pairs */}
+        {leafPairs.map((pair) => {
+          const leafGap = Math.min(0.4 * unit, pair.size * 0.15);
+          const drawSize = Math.max(0.2, pair.size - leafGap);
+          const leafOpacity = pair.exposed ? 0.85 : 0.4;
+          if (mlcAxis === 'Y') {
+            return (
+              <g key={pair.index}>
+                <rect
+                  x={pair.low}
+                  y={viewBox.minY}
+                  width={drawSize}
+                  height={Math.max(0, pair.bankA - viewBox.minY)}
+                  className="fill-[hsl(var(--mlc-bank-a))]"
+                  opacity={leafOpacity}
+                />
+                <rect
+                  x={pair.low}
+                  y={pair.bankB}
+                  width={drawSize}
+                  height={Math.max(0, viewBox.maxY - pair.bankB)}
+                  className="fill-[hsl(var(--mlc-bank-b))]"
+                  opacity={leafOpacity}
+                />
+                {pair.exposed && pair.opening > 0 && (
+                  <rect
+                    x={pair.low}
+                    y={pair.bankA}
+                    width={drawSize}
+                    height={pair.opening}
+                    className="fill-[hsl(var(--mlc-aperture))]"
+                    opacity="0.22"
+                  />
+                )}
+              </g>
+            );
+          }
+          return (
+            <g key={pair.index}>
+              <rect
+                x={viewBox.minX}
+                y={pair.low}
+                width={Math.max(0, pair.bankA - viewBox.minX)}
+                height={drawSize}
+                className="fill-[hsl(var(--mlc-bank-a))]"
+                opacity={leafOpacity}
+              />
+              <rect
+                x={pair.bankB}
+                y={pair.low}
+                width={Math.max(0, viewBox.maxX - pair.bankB)}
+                height={drawSize}
+                className="fill-[hsl(var(--mlc-bank-b))]"
+                opacity={leafOpacity}
+              />
+              {pair.exposed && pair.opening > 0 && (
+                <rect
+                  x={pair.bankA}
+                  y={pair.low}
+                  width={pair.opening}
+                  height={drawSize}
+                  className="fill-[hsl(var(--mlc-aperture))]"
+                  opacity="0.22"
+                />
+              )}
+            </g>
+          );
+        })}
+
+        {/* Real X jaws: shaded outer regions + solid boundary lines */}
+        {hasRealX && (
+          <g data-jaw-axis="x" data-jaw-kind="real">
+            {jawPositions.x1 > viewBox.minX && (
+              <rect
+                x={viewBox.minX}
+                y={viewBox.minY}
+                width={jawPositions.x1 - viewBox.minX}
+                height={vbHeight}
+                fill="hsl(var(--foreground))"
+                opacity="0.14"
+              />
+            )}
+            {jawPositions.x2 < viewBox.maxX && (
+              <rect
+                x={jawPositions.x2}
+                y={viewBox.minY}
+                width={viewBox.maxX - jawPositions.x2}
+                height={vbHeight}
+                fill="hsl(var(--foreground))"
+                opacity="0.14"
+              />
+            )}
+            <line
+              x1={jawPositions.x1}
+              y1={hasRealY ? jawPositions.y1 : viewBox.minY}
+              x2={jawPositions.x1}
+              y2={hasRealY ? jawPositions.y2 : viewBox.maxY}
+              stroke="hsl(var(--foreground))"
+              strokeWidth={1.6 * unit}
+              opacity="0.85"
+            />
+            <line
+              x1={jawPositions.x2}
+              y1={hasRealY ? jawPositions.y1 : viewBox.minY}
+              x2={jawPositions.x2}
+              y2={hasRealY ? jawPositions.y2 : viewBox.maxY}
+              stroke="hsl(var(--foreground))"
+              strokeWidth={1.6 * unit}
+              opacity="0.85"
+            />
+          </g>
+        )}
+
+        {/* Real Y jaws: shaded outer regions + solid boundary lines */}
+        {hasRealY && (
+          <g data-jaw-axis="y" data-jaw-kind="real">
+            {jawPositions.y1 > viewBox.minY && (
+              <rect
+                x={viewBox.minX}
+                y={viewBox.minY}
+                width={vbWidth}
+                height={jawPositions.y1 - viewBox.minY}
+                fill="hsl(var(--foreground))"
+                opacity="0.14"
+              />
+            )}
+            {jawPositions.y2 < viewBox.maxY && (
+              <rect
+                x={viewBox.minX}
+                y={jawPositions.y2}
+                width={vbWidth}
+                height={viewBox.maxY - jawPositions.y2}
+                fill="hsl(var(--foreground))"
+                opacity="0.14"
+              />
+            )}
+            <line
+              x1={hasRealX ? jawPositions.x1 : viewBox.minX}
+              y1={jawPositions.y1}
+              x2={hasRealX ? jawPositions.x2 : viewBox.maxX}
+              y2={jawPositions.y1}
+              stroke="hsl(var(--foreground))"
+              strokeWidth={1.6 * unit}
+              opacity="0.85"
+            />
+            <line
+              x1={hasRealX ? jawPositions.x1 : viewBox.minX}
+              y1={jawPositions.y2}
+              x2={hasRealX ? jawPositions.x2 : viewBox.maxX}
+              y2={jawPositions.y2}
+              stroke="hsl(var(--foreground))"
+              strokeWidth={1.6 * unit}
+              opacity="0.85"
+            />
+          </g>
+        )}
+
+        {/* Derived bounding box only when plan has no physical jaws on either axis */}
+        {showDerivedBox && (
           <rect
+            data-jaw-kind="derived"
             x={jawPositions.x1}
             y={jawPositions.y1}
             width={jawPositions.x2 - jawPositions.x1}
             height={jawPositions.y2 - jawPositions.y1}
             fill="none"
             stroke="hsl(var(--foreground))"
-            strokeWidth="1"
-            strokeDasharray="4 2"
-            opacity="0.3"
+            strokeWidth={1.1 * unit}
+            strokeDasharray={`${4 * unit} ${2.5 * unit}`}
+            opacity="0.55"
           />
         )}
-
-        {/* Leaf pairs */}
-        {leafPairs.map((pair) => (
-          <g key={pair.index}>
-            {/* Bank A leaf (left side, extending from far left to leaf position) */}
-            <rect
-              x={viewBox.minX}
-              y={pair.y}
-              width={pair.bankAX - viewBox.minX}
-              height={pair.height - 0.5}
-              className="fill-[hsl(var(--mlc-bank-a))]"
-              opacity="0.85"
-            />
-
-            {/* Bank B leaf (right side, extending from leaf position to far right) */}
-            <rect
-              x={pair.bankBX}
-              y={pair.y}
-              width={viewBox.maxX - pair.bankBX}
-              height={pair.height - 0.5}
-              className="fill-[hsl(var(--mlc-bank-b))]"
-              opacity="0.85"
-            />
-
-            {/* Aperture opening highlight */}
-            {pair.opening > 0 && (
-              <rect
-                x={pair.bankAX}
-                y={pair.y}
-                width={pair.opening}
-                height={pair.height - 0.5}
-                className="fill-[hsl(var(--mlc-aperture))]"
-                opacity="0.2"
-              />
-            )}
-          </g>
-        ))}
 
         {/* Projected target outline (RTSTRUCT BEV silhouette) */}
         {targetOutline?.map((poly, pi) =>
@@ -204,7 +431,7 @@ export function MLCApertureViewer({
               fill="hsl(var(--primary))"
               fillOpacity="0.12"
               stroke="hsl(var(--primary))"
-              strokeWidth="1.2"
+              strokeWidth={1.2 * unit}
             />
           ))
         )}
@@ -216,7 +443,7 @@ export function MLCApertureViewer({
           x2="0"
           y2={viewBox.maxY}
           stroke="hsl(var(--foreground))"
-          strokeWidth="0.5"
+          strokeWidth={0.5 * unit}
           opacity="0.2"
         />
         <line
@@ -225,7 +452,7 @@ export function MLCApertureViewer({
           x2={viewBox.maxX}
           y2="0"
           stroke="hsl(var(--foreground))"
-          strokeWidth="0.5"
+          strokeWidth={0.5 * unit}
           opacity="0.2"
         />
 
@@ -235,86 +462,131 @@ export function MLCApertureViewer({
             <circle
               cx={apertureCentroid[0]}
               cy={apertureCentroid[1]}
-              r="2.4"
+              r={2.2 * unit}
               fill="hsl(var(--status-warning))"
               stroke="hsl(var(--background))"
-              strokeWidth="0.9"
+              strokeWidth={0.8 * unit}
             />
             <line
-              x1={apertureCentroid[0] - 5}
+              x1={apertureCentroid[0] - 4.5 * unit}
               y1={apertureCentroid[1]}
-              x2={apertureCentroid[0] + 5}
+              x2={apertureCentroid[0] + 4.5 * unit}
               y2={apertureCentroid[1]}
               stroke="hsl(var(--status-warning))"
-              strokeWidth="1.2"
+              strokeWidth={1.1 * unit}
             />
             <line
               x1={apertureCentroid[0]}
-              y1={apertureCentroid[1] - 5}
+              y1={apertureCentroid[1] - 4.5 * unit}
               x2={apertureCentroid[0]}
-              y2={apertureCentroid[1] + 5}
+              y2={apertureCentroid[1] + 4.5 * unit}
               stroke="hsl(var(--status-warning))"
-              strokeWidth="1.2"
+              strokeWidth={1.1 * unit}
             />
           </g>
         )}
       </g>
 
       {/* Axis labels (unflipped) */}
-      <text x={viewBox.minX + 6} y={viewBox.minY + 12} className="fill-muted-foreground text-[8px]">
-        Y+ cranial
+      <text
+        x={viewBox.minX + 5 * unit}
+        y={viewBox.minY + 10 * unit}
+        fontSize={7.5 * unit}
+        className="fill-muted-foreground"
+      >
+        {mlcAxis === 'Y' ? 'Y+ leaf travel' : 'Y+ cranial'}
       </text>
       <text
-        x={viewBox.maxX - 6}
-        y={viewBox.maxY - 6}
+        x={viewBox.maxX - 5 * unit}
+        y={viewBox.maxY - 5 * unit}
         textAnchor="end"
-        className="fill-muted-foreground text-[8px]"
+        fontSize={7.5 * unit}
+        className="fill-muted-foreground"
       >
-        X leaf travel (mm)
+        {mlcAxis === 'Y' ? 'X jaw / stack (mm)' : 'X leaf travel (mm)'}
       </text>
 
       {/* Legend */}
-      <g transform={`translate(${viewBox.minX + 10}, ${viewBox.maxY - (apertureCentroid ? 74 : 60)})`}>
-        <rect width="12" height="12" className="fill-[hsl(var(--mlc-bank-a))]" opacity="0.85" />
-        <text x="16" y="10" className="fill-foreground text-[8px]">Bank A</text>
-        
-        <rect y="16" width="12" height="12" className="fill-[hsl(var(--mlc-bank-b))]" opacity="0.85" />
-        <text x="16" y="26" className="fill-foreground text-[8px]">Bank B</text>
-
-        {targetOutline && targetOutline.length > 0 && (
-          <>
-            <rect
-              y="32"
-              width="12"
-              height="12"
-              fill="hsl(var(--primary))"
-              fillOpacity="0.12"
-              stroke="hsl(var(--primary))"
-              strokeWidth="1"
-            />
-            <text x="16" y="42" className="fill-foreground text-[8px]">
-              {targetLabel || 'Target (BEV)'}
-            </text>
-          </>
-        )}
-
-        {apertureCentroid && (
-          <>
-            <circle
-              cx="6"
-              cy={targetOutline && targetOutline.length > 0 ? 54 : 38}
-              r="3"
-              fill="hsl(var(--status-warning))"
-            />
-            <text
-              x="16"
-              y={targetOutline && targetOutline.length > 0 ? 57 : 41}
-              className="fill-foreground text-[8px]"
-            >
-              Centroid
-            </text>
-          </>
-        )}
+      <g transform={`translate(${viewBox.minX + 6 * unit}, ${viewBox.maxY - (legendRows * rowStep + 6 * unit)})`}>
+        <rect
+          x={-3 * unit}
+          y={-3 * unit}
+          width={68 * unit}
+          height={legendRows * rowStep + 4 * unit}
+          rx={3 * unit}
+          className="fill-card"
+          opacity="0.82"
+        />
+        {(() => {
+          const y0 = legendRowIdx++ * rowStep;
+          return (
+            <g transform={`translate(0, ${y0})`}>
+              <rect width={8 * unit} height={8 * unit} className="fill-[hsl(var(--mlc-bank-a))]" opacity="0.85" />
+              <text x={11 * unit} y={7 * unit} fontSize={7.5 * unit} className="fill-foreground">
+                {mlcAxis === 'Y' ? 'Bank A (Y1)' : 'Bank A'}
+              </text>
+            </g>
+          );
+        })()}
+        {(() => {
+          const y1 = legendRowIdx++ * rowStep;
+          return (
+            <g transform={`translate(0, ${y1})`}>
+              <rect width={8 * unit} height={8 * unit} className="fill-[hsl(var(--mlc-bank-b))]" opacity="0.85" />
+              <text x={11 * unit} y={7 * unit} fontSize={7.5 * unit} className="fill-foreground">
+                {mlcAxis === 'Y' ? 'Bank B (Y2)' : 'Bank B'}
+              </text>
+            </g>
+          );
+        })()}
+        {jawLegendLabel && (() => {
+          const yj = legendRowIdx++ * rowStep;
+          return (
+            <g transform={`translate(0, ${yj})`}>
+              <line
+                x1={0}
+                y1={4 * unit}
+                x2={8 * unit}
+                y2={4 * unit}
+                stroke="hsl(var(--foreground))"
+                strokeWidth={1.6 * unit}
+                strokeDasharray={showDerivedBox ? `${2.5 * unit} ${1.5 * unit}` : undefined}
+              />
+              <text x={11 * unit} y={7 * unit} fontSize={7.5 * unit} className="fill-foreground">
+                {jawLegendLabel}
+              </text>
+            </g>
+          );
+        })()}
+        {targetOutline && targetOutline.length > 0 && (() => {
+          const yt = legendRowIdx++ * rowStep;
+          return (
+            <g transform={`translate(0, ${yt})`}>
+              <rect
+                width={8 * unit}
+                height={8 * unit}
+                fill="hsl(var(--primary))"
+                fillOpacity="0.12"
+                stroke="hsl(var(--primary))"
+                strokeWidth={0.9 * unit}
+              />
+              <text x={11 * unit} y={7 * unit} fontSize={7.5 * unit} className="fill-foreground">
+                {targetLabel || 'Target (BEV)'}
+              </text>
+            </g>
+          );
+        })()}
+        {apertureCentroid && (() => {
+          const yc = legendRowIdx++ * rowStep;
+          return (
+            <g transform={`translate(0, ${yc})`}>
+              <circle cx={4 * unit} cy={4 * unit} r={2.4 * unit} fill="hsl(var(--status-warning))" />
+              <text x={11 * unit} y={7 * unit} fontSize={7.5 * unit} className="fill-foreground">
+                Centroid
+              </text>
+            </g>
+          );
+        })()}
       </g>
     </svg>
   );

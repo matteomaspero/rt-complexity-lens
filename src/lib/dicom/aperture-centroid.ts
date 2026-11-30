@@ -8,7 +8,8 @@
  *
  * Educational tool: geometry is not clinically validated.
  */
-import type { ControlPoint, ControlPointMetrics, MLCLeafPositions } from './types';
+import type { ControlPoint, ControlPointMetrics, JawPositions, MLCAxis, MLCLeafPositions } from './types';
+import { getAxisJawClip, resolveLeafBoundaries } from './jaw-utils';
 
 export type CentroidPoint2D = [number, number];
 export type Point3D = [number, number, number];
@@ -93,26 +94,6 @@ export function iecSupportToPatient(
   }
 }
 
-/** Build effective leaf boundaries matching conformality.ts and metrics.ts. */
-function resolveLeafBoundaries(
-  nPairs: number,
-  leafWidths: number[],
-  leafBoundaries?: number[]
-): number[] {
-  if (leafBoundaries && leafBoundaries.length === nPairs + 1) {
-    return leafBoundaries;
-  }
-  const widths = leafWidths.length === nPairs ? leafWidths : new Array(nPairs).fill(5);
-  const total = widths.reduce((s, w) => s + (w || 5), 0);
-  const bounds: number[] = [];
-  let y = -total / 2;
-  for (let i = 0; i <= nPairs; i++) {
-    bounds.push(y);
-    if (i < nPairs) y += widths[i] || 5;
-  }
-  return bounds;
-}
-
 /**
  * Area-weighted centroid (x, y) in mm of the open MLC + jaw aperture in the
  * BEV/MLC plane at the isocentre. Returns null for closed/empty apertures.
@@ -120,37 +101,43 @@ function resolveLeafBoundaries(
 export function calculateApertureCentroidBEV(
   mlcPositions: MLCLeafPositions,
   leafWidths: number[],
-  jawPositions: { x1: number; x2: number; y1: number; y2: number },
-  leafBoundaries?: number[]
+  jawPositions: JawPositions,
+  leafBoundaries?: number[],
+  mlcAxis: MLCAxis = 'X'
 ): CentroidPoint2D | null {
   const { bankA, bankB } = mlcPositions;
   const n = Math.min(bankA.length, bankB.length);
   if (n === 0) return null;
 
   const bounds = resolveLeafBoundaries(n, leafWidths, leafBoundaries);
-  const { x1, x2, y1, y2 } = jawPositions;
-  const hasXJaw = x1 !== 0 || x2 !== 0;
-  const hasYJaw = y1 !== 0 || y2 !== 0;
+  const { travel, stack } = getAxisJawClip(jawPositions, mlcAxis);
 
   let totalArea = 0;
   let sumX = 0;
   let sumY = 0;
 
   for (let i = 0; i < n; i++) {
-    const yLow = hasYJaw ? Math.max(bounds[i], y1) : bounds[i];
-    const yHigh = hasYJaw ? Math.min(bounds[i + 1], y2) : bounds[i + 1];
-    const dy = yHigh - yLow;
-    if (dy <= 0) continue;
+    const sLow = stack ? Math.max(bounds[i], stack[0]) : bounds[i];
+    const sHigh = stack ? Math.min(bounds[i + 1], stack[1]) : bounds[i + 1];
+    const ds = sHigh - sLow;
+    if (ds <= 0) continue;
 
-    const a = hasXJaw ? Math.max(bankA[i], x1) : bankA[i];
-    const b = hasXJaw ? Math.min(bankB[i], x2) : bankB[i];
-    const dx = b - a;
-    if (dx <= 0) continue;
+    const a = travel ? Math.max(bankA[i], travel[0]) : bankA[i];
+    const b = travel ? Math.min(bankB[i], travel[1]) : bankB[i];
+    const dt = b - a;
+    if (dt <= 0) continue;
 
-    const area = dx * dy;
+    const area = dt * ds;
     totalArea += area;
-    sumX += ((a + b) * 0.5) * area;
-    sumY += ((yLow + yHigh) * 0.5) * area;
+    const travelMid = (a + b) * 0.5;
+    const stackMid = (sLow + sHigh) * 0.5;
+    if (mlcAxis === 'Y') {
+      sumX += stackMid * area;
+      sumY += travelMid * area;
+    } else {
+      sumX += travelMid * area;
+      sumY += stackMid * area;
+    }
   }
 
   if (totalArea <= 0) return null;
@@ -207,13 +194,15 @@ export function calculateControlPointCentroid(
   cp: ControlPoint,
   leafWidths: number[],
   leafBoundaries?: number[],
-  patientPosition?: string | null
+  patientPosition?: string | null,
+  mlcAxis: MLCAxis = 'X'
 ): { centroidBEV: CentroidPoint2D | null; centroidPatient: Point3D | null } {
   const centroidBEV = calculateApertureCentroidBEV(
     cp.mlcPositions,
     leafWidths,
     cp.jawPositions,
-    leafBoundaries
+    leafBoundaries,
+    mlcAxis
   );
   if (!centroidBEV) {
     return { centroidBEV: null, centroidPatient: null };

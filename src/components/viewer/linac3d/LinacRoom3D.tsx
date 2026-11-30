@@ -98,7 +98,7 @@ export default function LinacRoom3D({ beam, currentIndex, width, height }: Linac
     return { bankA: bankA.map(() => -open), bankB: bankB.map(() => open) };
   }, [cp, mlcMode]);
 
-  const pose: LinacPose = { ...active, ...leaves, jaws: cp.jawPositions };
+  const pose: LinacPose = { ...active, ...leaves, jaws: cp.jawPositions, mlcAxis: beam.mlcAxis };
 
   const total = beam.controlPoints.length;
   const handlers = useMemo(
@@ -143,7 +143,13 @@ export default function LinacRoom3D({ beam, currentIndex, width, height }: Linac
           <Lightformer intensity={2} position={[0, 5, 0]} rotation-x={Math.PI / 2} scale={[10, 10, 1]} />
           <Lightformer intensity={0.8} position={[-5, 1, 1]} rotation-y={Math.PI / 2} scale={[10, 3, 1]} />
         </Environment>
-        <LinacMachine pose={pose} leafWidths={beam.mlcLeafWidths} palette={palette} showBeam />
+        <LinacMachine
+          pose={pose}
+          leafWidths={beam.mlcLeafWidths}
+          leafBoundaries={beam.mlcLeafBoundaries}
+          palette={palette}
+          showBeam
+        />
         <OrbitControls makeDefault enablePan target={[0, 0, 0]} />
         <CameraRig view={view} nonce={viewNonce} />
       </Canvas>
