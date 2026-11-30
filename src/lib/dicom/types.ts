@@ -364,4 +364,5 @@ export interface SessionPlan {
   uploadTime: Date;
   plan: RTPlan;
   metrics: PlanMetrics;
+  rawBytes?: Uint8Array;
 }

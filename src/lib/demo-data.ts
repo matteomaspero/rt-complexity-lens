@@ -205,6 +205,7 @@ export async function loadDemoFile(demoFile: DemoFile): Promise<SessionPlan> {
     uploadTime: new Date(),
     plan,
     metrics,
+    rawBytes: new Uint8Array(arrayBuffer),
   };
 }
 

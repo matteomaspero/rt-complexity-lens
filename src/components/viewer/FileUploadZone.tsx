@@ -40,6 +40,7 @@ export const FileUploadZone = forwardRef<HTMLDivElement, FileUploadZoneProps>(
         uploadTime: new Date(),
         plan,
         metrics,
+        rawBytes: new Uint8Array(arrayBuffer),
       };
 
       setStatus('success');

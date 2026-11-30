@@ -11,3 +11,8 @@ Educational/research tool — not clinically validated.
 - When an RTSTRUCT target ROI is loaded, its BEV silhouette is projected onto both Plan A and Plan B MLC apertures (normal and enlarged views) relative to each plan's own isocentre and SAD, with a >30 mm off-target warning per side.
 - A Beam / Arc switcher above the CP viewer (dropdown + Prev/Next, synced with the Beam Comparison table) lets you jump across IMRT fields, VMAT arcs, and unmatched beams ("only in Plan A/B"), resetting CP index to 0.
 - Shortcuts (comparison area focused): `[` / `]` previous/next beam pair · `←` / `→` CP (Shift ×10) · `Space` play/pause.
+
+## DICOM Tag Browser (Viewer)
+- "DICOM Tags" button in the Viewer header opens a side sheet displaying the full DICOM tag tree of the loaded RT Plan and (when loaded) RT Structure Set, parsed locally in session memory (`src/lib/dicom/tag-tree.ts`, `src/lib/dicom/tag-dictionary.ts`).
+- Supports search by tag number, keyword or value (auto-expanding matching branches), jumping to the active beam & control point, copying values/tag paths, JSON export, and preview toggles for binary/large tags.
+- Patient-identifying tags (PatientName, PatientID, BirthDate, etc.) are masked by default (including in search and JSON export) with an explicit reveal toggle; raw bytes are cleared on "Back to Home".

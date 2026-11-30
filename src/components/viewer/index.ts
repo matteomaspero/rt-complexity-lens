@@ -17,3 +17,4 @@ export { AngularDistributionChart } from './AngularDistributionChart';
 export { DeliveryTimelineChart } from './DeliveryTimelineChart';
 export { ComplexityHeatmap } from './ComplexityHeatmap';
 export { BeamSummaryCard } from './BeamSummaryCard';
+export { DicomTagBrowser } from './DicomTagBrowser';

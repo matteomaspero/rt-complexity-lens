@@ -27,11 +27,12 @@ import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 import { Logo } from '@/components/ui/logo';
-import { HelpCircle, ChevronDown, Home, Github } from 'lucide-react';
+import { HelpCircle, ChevronDown, Home, Github, FileCode2 } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { calculatePlanMetrics } from '@/lib/dicom';
 import { projectTargetToBEV, pickDefaultTargetIndex } from '@/lib/dicom/conformality';
 import { StructureSelector } from '@/components/viewer/StructureSelector';
+import { DicomTagBrowser } from '@/components/viewer/DicomTagBrowser';
 import { FocusPanel } from '@/components/ui/focus-panel';
 import { ControlPointPlaybackProvider } from '@/contexts/ControlPointPlaybackContext';
 
@@ -49,6 +50,9 @@ export const InteractiveViewer = forwardRef<HTMLDivElement, object>(
   const [isPlaying, setIsPlaying] = useState(false);
   const [loadedStructures, setLoadedStructures] = useState<Structure[] | null>(null);
   const [selectedStructureIndex, setSelectedStructureIndex] = useState<number | null>(null);
+  const [structRawBytes, setStructRawBytes] = useState<Uint8Array | null>(null);
+  const [structFileName, setStructFileName] = useState<string | null>(null);
+  const [isTagBrowserOpen, setIsTagBrowserOpen] = useState(false);
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const {
     setPreset,
@@ -132,6 +136,9 @@ export const InteractiveViewer = forwardRef<HTMLDivElement, object>(
     setIsPlaying(false);
     setLoadedStructures(null);
     setSelectedStructureIndex(null);
+    setStructRawBytes(null);
+    setStructFileName(null);
+    setIsTagBrowserOpen(false);
   }, []);
 
   // Plan isocentre (patient coordinates) used for isocentre-aware ROI picking
@@ -144,8 +151,10 @@ export const InteractiveViewer = forwardRef<HTMLDivElement, object>(
 
   // Handle structures loaded from RTStructUploadZone
   const handleStructuresLoaded = useCallback(
-    (structures: Structure[]) => {
+    (structures: Structure[], fileName: string, rawBytes?: Uint8Array) => {
       setLoadedStructures(structures);
+      setStructFileName(fileName);
+      setStructRawBytes(rawBytes ?? null);
       setSelectedStructureIndex(
         structures.length > 0 ? pickDefaultTargetIndex(structures, planIsocenter) : null
       );
@@ -316,10 +325,10 @@ export const InteractiveViewer = forwardRef<HTMLDivElement, object>(
       <div className="flex flex-1 flex-col overflow-hidden">
         {/* Header */}
         <header className="border-b bg-card px-6 py-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="text-xl font-semibold">{sessionPlan.plan.planLabel}</h1>
-              <div className="mt-1 flex items-center gap-3 text-sm text-muted-foreground">
+              <div className="mt-1 flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
                 <span>Patient: {sessionPlan.plan.patientId}</span>
                 <Separator orientation="vertical" className="h-4" />
                 <Badge variant="secondary">{sessionPlan.plan.technique}</Badge>
@@ -345,7 +354,7 @@ export const InteractiveViewer = forwardRef<HTMLDivElement, object>(
                 )}
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 variant="ghost"
                 size="icon"
@@ -360,6 +369,15 @@ export const InteractiveViewer = forwardRef<HTMLDivElement, object>(
                 </Link>
               </Button>
               <ThemeToggle />
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-1.5"
+                onClick={() => setIsTagBrowserOpen(true)}
+              >
+                <FileCode2 className="h-4 w-4" />
+                DICOM Tags
+              </Button>
               <FileUploadZone
                 onPlanLoaded={handlePlanLoaded}
                 className="h-12 w-48 border-dashed p-2"
@@ -369,6 +387,8 @@ export const InteractiveViewer = forwardRef<HTMLDivElement, object>(
                 onClear={() => {
                   setLoadedStructures(null);
                   setSelectedStructureIndex(null);
+                  setStructRawBytes(null);
+                  setStructFileName(null);
                 }}
                 className="h-12 w-48 border-dashed p-2"
               />
@@ -615,6 +635,16 @@ export const InteractiveViewer = forwardRef<HTMLDivElement, object>(
           )}
         </div>
       </div>
+      <DicomTagBrowser
+        open={isTagBrowserOpen}
+        onOpenChange={setIsTagBrowserOpen}
+        planBytes={sessionPlan.rawBytes ?? null}
+        planFileName={sessionPlan.fileName}
+        structBytes={structRawBytes}
+        structFileName={structFileName}
+        currentBeamNumber={currentBeam?.beamNumber ?? null}
+        currentCPIndex={currentCP?.index ?? null}
+      />
     </main>
   );
 });

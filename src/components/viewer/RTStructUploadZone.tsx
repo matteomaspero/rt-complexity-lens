@@ -6,7 +6,7 @@ import type { Structure } from '@/lib/dicom/types';
 import { Button } from '@/components/ui/button';
 
 interface RTStructUploadZoneProps {
-  onStructuresLoaded: (structures: Structure[], fileName: string) => void;
+  onStructuresLoaded: (structures: Structure[], fileName: string, rawBytes?: Uint8Array) => void;
   onClear?: () => void;
   currentLabel?: string;
   className?: string;
@@ -37,7 +37,7 @@ export const RTStructUploadZone = forwardRef<HTMLDivElement, RTStructUploadZoneP
       }
 
       setStructureCount(structures.length);
-      onStructuresLoaded(structures, file.name);
+      onStructuresLoaded(structures, file.name, new Uint8Array(arrayBuffer));
     } catch (err) {
       setIsLoading(false);
       setError(err instanceof Error ? err.message : 'Failed to parse RTSTRUCT file');

@@ -36,6 +36,7 @@ Upload a single DICOM-RT Plan file for detailed analysis:
 - Delivery timeline charts (segment duration, gantry/MLC speeds)
 - Complexity heatmaps (LSV, AAV, aperture area per CP)
 - CSV export of all metrics at plan, beam, and CP levels
+- Local DICOM tag browser for RTPLAN and RTSTRUCT files (search, jump to active beam/CP, masked patient IDs, JSON export)
 
 ### 📊 Batch Analysis
 
