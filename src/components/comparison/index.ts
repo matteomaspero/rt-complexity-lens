@@ -9,4 +9,5 @@ export { MLCDifferenceViewer } from './MLCDifferenceViewer';
 export { ComparisonMUChart } from './ComparisonMUChart';
 export { ComparisonPolarChart } from './ComparisonPolarChart';
 export { ComparisonDeliveryChart } from './ComparisonDeliveryChart';
+export { ComparisonCentroidChart } from './ComparisonCentroidChart';
 export { ComparisonDemoSelect } from './ComparisonDemoSelect';

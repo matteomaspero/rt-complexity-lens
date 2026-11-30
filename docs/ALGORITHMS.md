@@ -671,16 +671,42 @@ For each control point, patient coordinates are mapped to the isocentre plane
 through the IEC 61217 chain, then scaled by beam divergence:
 
 ```
-1. couch:      rotate about patient Y by −patientSupportAngle
-2. gantry:     x_iso = X·cos G − Z·sin G
+1. patient -> IEC support: map DICOM LPS (dx, dy, dz) via PatientPosition (0018,5100; HFS/HFP/FFS/FFP/decubitus)
+2. couch:      rotate (X_s, Y_s) about vertical Z by +patientSupportAngle into Fixed room
+3. gantry:     x_iso = X·cos G − Z·sin G
                y_iso = Y_sup                (patient superior axis)
                depth = −(X·sin G + Z·cos G) (along the beam axis, + downstream)
-3. divergence: scale = SAD / (SAD − depth)
-4. collimator: rotate (x_iso, y_iso) by −collimatorAngle into the MLC frame
+4. divergence: scale = SAD / (SAD + depth)
+5. collimator: rotate (x_iso, y_iso) by −collimatorAngle into the MLC frame
 ```
 
 `SAD` is taken per beam from DICOM `SourceAxisDistance` (300A,00B4), default
 1000 mm.
+
+### Aperture Centroid (BEV & Absolute Patient Coordinates)
+
+Implemented in `src/lib/dicom/aperture-centroid.ts` and
+`python/rtplan_complexity/centroid.py`. No CT or MRI volume is required to
+locate the aperture centroid in absolute patient coordinates because the RTPLAN
+provides `IsocenterPosition (300A,012C)`, `GantryAngle (300A,011E)`,
+`BeamLimitingDeviceAngle (300A,0120)`, `PatientSupportAngle (300A,0122)`, and
+`PatientPosition (0018,5100)` inside `PatientSetupSequence (300A,0180)`.
+
+1. **BEV centroid `(x_b, y_b)` (mm at isocentre plane)**: area-weighted mean
+   of open leaf-pair rectangles clipped by the X and Y jaws (identical clipping
+   to aperture area and `buildAperturePolygon`). Closed apertures yield `null`.
+2. **IEC 61217 inverse transform (isocentre plane `z_g = 0`)**:
+   - Collimator → Gantry: `x_g = x_b·cos θ − y_b·sin θ`, `y_g = x_b·sin θ + y_b·cos θ`
+   - Gantry → Fixed room: `X_f = x_g·cos G`, `Y_f = y_g`, `Z_f = −x_g·sin G`
+   - Fixed room → Patient Support (inverse couch yaw about vertical `Z_f`):
+     `X_s = X_f·cos ψ + Y_f·sin ψ`, `Y_s = −X_f·sin ψ + Y_f·cos ψ`, `Z_s = Z_f`
+   - Patient Support → DICOM LPS `(dx, dy, dz)` using `PatientPosition` (e.g.
+     HFS: `(X_s, −Z_s, Y_s)`, FFS: `(−X_s, −Z_s, −Y_s)`), then translate by
+     `IsocenterPosition`.
+3. **Frame of Reference verification**: comparing absolute positions across two
+   RTPLANs (or an RTPLAN and an RTSTRUCT) is only directly valid when both share
+   the same `FrameOfReferenceUID (0020,0052)`. If UIDs differ or are missing, a
+   DICOM registration (`REG`) is required and the UI surfaces a warning badge.
 
 **Target silhouette**: every contour point of the selected ROI is projected,
 and the per-control-point **convex hull** of the projected cloud is used as the

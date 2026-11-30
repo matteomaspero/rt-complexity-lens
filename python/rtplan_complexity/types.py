@@ -33,6 +33,7 @@ class Structure:
     number: int
     reference_roi_number: Optional[int] = None
     roi_display_color: Optional[Tuple[int, int, int]] = None  # RGB
+    frame_of_reference_uid: Optional[str] = None  # (0020,0052 / 3006,0024)
     contours: List[ContourSequence] = field(default_factory=list)
     
     def get_all_points(self) -> List[Tuple[float, float, float]]:
@@ -122,6 +123,7 @@ class Beam:
     is_fff: bool = False  # Flattening-filter-free, derived from the fluence mode tags
     dose_rate_set: Optional[float] = None  # Planned dose rate (300A,0115), MU/min
     treatment_machine_name: Optional[str] = None  # Treatment machine name per beam (DICOM 300A,00B2)
+    patient_position: Optional[str] = None  # Resolved PatientPosition (0018,5100), e.g. 'HFS'
 
 
 @dataclass
@@ -167,6 +169,8 @@ class RTPlan:
     # Plan Configuration
     rt_plan_geometry: str = "PATIENT"  # 'PATIENT' or 'TREATMENT_DEVICE'
     plan_intent: Optional[str] = None
+    frame_of_reference_uid: Optional[str] = None  # DICOM Frame of Reference UID (0020,0052)
+    patient_position: Optional[str] = None  # PatientPosition (0018,5100) from PatientSetupSequence
     
     # Treatment Machine
     treatment_machine_name: Optional[str] = None
@@ -223,6 +227,9 @@ class ControlPointMetrics:
     ATR: Optional[float] = None  # Aperture area / projected target area
     MARG: Optional[float] = None  # Mean aperture-edge to target-edge distance (mm)
     MARGMIN: Optional[float] = None  # Minimum aperture-edge to target-edge distance (mm)
+    # Aperture centroid (mm)
+    centroid_bev: Optional[Tuple[float, float]] = None
+    centroid_patient: Optional[Tuple[float, float, float]] = None
 
 
 @dataclass
@@ -323,6 +330,8 @@ class BeamMetrics:
     ATR: Optional[float] = None  # Aperture / projected target area ratio (MU-weighted)
     MARG: Optional[float] = None  # Mean aperture-to-target margin (mm, MU-weighted)
     MARGMIN: Optional[float] = None  # Minimum aperture-to-target margin across control points (mm)
+    mean_centroid_bev: Optional[Tuple[float, float]] = None
+    mean_centroid_patient: Optional[Tuple[float, float, float]] = None
     
     # Per-control-point data
     control_point_metrics: List[ControlPointMetrics] = field(default_factory=list)

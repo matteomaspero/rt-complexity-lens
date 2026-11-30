@@ -1,6 +1,6 @@
 import { useState, useMemo, useCallback, useRef, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, HelpCircle, Settings, FileText } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, HelpCircle, Settings, FileText } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Select,
@@ -13,6 +13,7 @@ import { ThemeToggle } from '@/components/ui/theme-toggle';
 import type { SessionPlan, Structure } from '@/lib/dicom/types';
 import { calculatePlanMetrics } from '@/lib/dicom/metrics';
 import { projectTargetToBEV, structureDistanceToIsocenter } from '@/lib/dicom/conformality';
+import { checkFrameOfReference } from '@/lib/dicom/aperture-centroid';
 import { ConformalityPanel } from '@/components/viewer';
 import { useThresholdConfig } from '@/contexts/ThresholdConfigContext';
 import { BUILTIN_PRESETS } from '@/lib/threshold-definitions';
@@ -27,6 +28,7 @@ import {
   ComparisonMUChart,
   ComparisonDeliveryChart,
   ComparisonPolarChart,
+  ComparisonCentroidChart,
 } from '@/components/comparison';
 import { matchBeams, stepBeamPairIndex } from '@/lib/comparison/beam-matcher';
 import { generateComparePDF, type PDFChartRef } from '@/lib/pdf-report';
@@ -161,13 +163,56 @@ export default function ComparePlans() {
 
     return {
       targetOutlineA:
-        beamA && cpA ? projectTargetToBEV(targetStructure, cpA, beamA.sourceAxisDistance) : undefined,
+        beamA && cpA
+          ? projectTargetToBEV(targetStructure, cpA, beamA.sourceAxisDistance, beamA.patientPosition ?? planA?.plan.patientPosition)
+          : undefined,
       targetOutlineB:
-        beamB && cpB ? projectTargetToBEV(targetStructure, cpB, beamB.sourceAxisDistance) : undefined,
+        beamB && cpB
+          ? projectTargetToBEV(targetStructure, cpB, beamB.sourceAxisDistance, beamB.patientPosition ?? planB?.plan.patientPosition)
+          : undefined,
       offTargetDistanceA: beamA ? structureDistanceToIsocenter(targetStructure, isoA) : null,
       offTargetDistanceB: beamB ? structureDistanceToIsocenter(targetStructure, isoB) : null,
     };
-  }, [targetStructure, selectedBeams, independentNav, currentCPIndex, cpIndexB]);
+  }, [targetStructure, selectedBeams, independentNav, currentCPIndex, cpIndexB, planA?.plan.patientPosition, planB?.plan.patientPosition]);
+
+  const planFoRCheck = useMemo(
+    () =>
+      bothLoaded
+        ? checkFrameOfReference(planA.plan.frameOfReferenceUID, planB.plan.frameOfReferenceUID)
+        : null,
+    [bothLoaded, planA, planB]
+  );
+
+  const structFoRWarning = useMemo(() => {
+    if (!targetStructure) return null;
+    const issues: string[] = [];
+    if (planA) {
+      const c = checkFrameOfReference(planA.plan.frameOfReferenceUID, targetStructure.frameOfReferenceUID);
+      if (c.status === 'mismatch') issues.push('Plan A');
+    }
+    if (planB) {
+      const c = checkFrameOfReference(planB.plan.frameOfReferenceUID, targetStructure.frameOfReferenceUID);
+      if (c.status === 'mismatch') issues.push('Plan B');
+    }
+    if (issues.length === 0) return null;
+    return `RTSTRUCT Frame of Reference UID differs from ${issues.join(' and ')} — target outline projection may not align without a registration.`;
+  }, [targetStructure, planA, planB]);
+
+  const selectedCPMetricsA = useMemo(
+    () =>
+      selectedBeams?.beamA && planA
+        ? (planA.metrics.beamMetrics.find((m) => m.beamNumber === selectedBeams.beamA!.beamNumber)?.controlPointMetrics ?? [])
+        : [],
+    [selectedBeams, planA]
+  );
+
+  const selectedCPMetricsB = useMemo(
+    () =>
+      selectedBeams?.beamB && planB
+        ? (planB.metrics.beamMetrics.find((m) => m.beamNumber === selectedBeams.beamB!.beamNumber)?.controlPointMetrics ?? [])
+        : [],
+    [selectedBeams, planB]
+  );
 
   const handleIndependentNavChange = useCallback((value: boolean) => {
     setIndependentNav(value);
@@ -349,6 +394,13 @@ export default function ComparePlans() {
           }
         />
 
+        {structFoRWarning && (
+          <div className="flex max-w-2xl items-start gap-2 rounded-md border border-[hsl(var(--status-warning))]/40 bg-[hsl(var(--status-warning))]/10 px-3 py-2 text-xs">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--status-warning))]" />
+            <span>{structFoRWarning}</span>
+          </div>
+        )}
+
 
         {/* Comparison Content */}
         {bothLoaded && (
@@ -421,9 +473,24 @@ export default function ComparePlans() {
                     targetLabel={targetStructure?.name}
                     offTargetDistanceA={offTargetDistanceA}
                     offTargetDistanceB={offTargetDistanceB}
+                    cpMetricsA={selectedCPMetricsA}
+                    cpMetricsB={selectedCPMetricsB}
+                    frameOfReferenceStatus={planFoRCheck?.status}
                   />
                   
                    {/* Comparison Charts */}
+                  <div data-chart-section="Centroid Difference">
+                    <ComparisonCentroidChart
+                      beamA={selectedBeams.beamA}
+                      beamB={selectedBeams.beamB}
+                      controlPointMetricsA={selectedCPMetricsA}
+                      controlPointMetricsB={selectedCPMetricsB}
+                      currentCPIndex={currentCPIndex}
+                      cpIndexB={independentNav ? cpIndexB : undefined}
+                      frameOfReferenceStatus={planFoRCheck?.status}
+                    />
+                  </div>
+
                   <div data-chart-section="MU Comparison">
                    <ComparisonMUChart
                     beamA={selectedBeams.beamA}

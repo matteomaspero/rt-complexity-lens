@@ -6,15 +6,20 @@ import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Crosshair, Link2 } from 'lucide-react';
+import { AlertTriangle, Crosshair, Link2 } from 'lucide-react';
 import { MLCApertureViewer } from '@/components/viewer/MLCApertureViewer';
 import { OFF_TARGET_DISTANCE_MM } from '@/components/viewer/StructureSelector';
 import { MLCDifferenceViewer } from './MLCDifferenceViewer';
 import { FocusPanel } from '@/components/ui/focus-panel';
 
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip';
-import type { Beam, ControlPoint } from '@/lib/dicom/types';
+import type { Beam, ControlPoint, ControlPointMetrics } from '@/lib/dicom/types';
 import type { MultiPolygon } from '@/lib/dicom/conformality';
+import {
+  centroidDeltaBEV,
+  centroidDistance3D,
+  isocenterDelta,
+} from '@/lib/dicom/aperture-centroid';
 import { cn } from '@/lib/utils';
 
 interface CPComparisonViewerProps {
@@ -36,9 +41,14 @@ interface CPComparisonViewerProps {
   /** Centroid-to-isocentre distance (mm) per plan, used for >30 mm off-target warning. */
   offTargetDistanceA?: number | null;
   offTargetDistanceB?: number | null;
+  cpMetricsA?: ControlPointMetrics[];
+  cpMetricsB?: ControlPointMetrics[];
+  frameOfReferenceStatus?: 'match' | 'mismatch' | 'missing';
 }
 
-function CPDetails({ cp, label }: { cp: ControlPoint; label: string }) {
+function CPDetails({ cp, metric }: { cp: ControlPoint; label: string; metric?: ControlPointMetrics }) {
+  const bev = metric?.centroidBEV;
+  const pat = metric?.centroidPatient;
   return (
     <div className="text-xs text-muted-foreground space-y-1">
       <div className="flex justify-between">
@@ -52,6 +62,18 @@ function CPDetails({ cp, label }: { cp: ControlPoint; label: string }) {
       <div className="flex justify-between">
         <span>Meterset:</span>
         <span className="font-mono">{(cp.cumulativeMetersetWeight * 100).toFixed(1)}%</span>
+      </div>
+      <div className="flex justify-between gap-2">
+        <span>Centroid BEV:</span>
+        <span className="font-mono">
+          {bev ? `(${bev[0].toFixed(1)}, ${bev[1].toFixed(1)}) mm` : 'Closed'}
+        </span>
+      </div>
+      <div className="flex justify-between gap-2">
+        <span>Centroid abs.:</span>
+        <span className="font-mono">
+          {pat ? `(${pat[0].toFixed(1)}, ${pat[1].toFixed(1)}, ${pat[2].toFixed(1)}) mm` : '—'}
+        </span>
       </div>
     </div>
   );
@@ -73,6 +95,9 @@ export function CPComparisonViewer({
   targetLabel,
   offTargetDistanceA,
   offTargetDistanceB,
+  cpMetricsA,
+  cpMetricsB,
+  frameOfReferenceStatus,
 }: CPComparisonViewerProps) {
   const hasBoth = Boolean(beamA && beamB);
   const maxCPsA = beamA?.controlPoints.length ?? 0;
@@ -92,6 +117,8 @@ export function CPComparisonViewer({
 
   const cpA = beamA ? beamA.controlPoints[safeIndexA] : undefined;
   const cpB = beamB ? beamB.controlPoints[safeIndexB] : undefined;
+  const metricA = beamA ? cpMetricsA?.[safeIndexA] : undefined;
+  const metricB = beamB ? cpMetricsB?.[safeIndexB] : undefined;
 
   // Find nearest CP in Plan B matching Plan A's current gantry angle
   const handleGantrySnap = useCallback(() => {
@@ -116,6 +143,12 @@ export function CPComparisonViewer({
   const metersetDiff = cpA && cpB
     ? Math.abs(cpA.cumulativeMetersetWeight - cpB.cumulativeMetersetWeight) * 100
     : 0;
+  const deltaBEV = centroidDeltaBEV(metricA?.centroidBEV, metricB?.centroidBEV);
+  const dist3D = centroidDistance3D(metricA?.centroidPatient, metricB?.centroidPatient);
+  const isoDiff = isocenterDelta(
+    cpA?.isocenterPosition ?? beamA?.controlPoints[0]?.isocenterPosition,
+    cpB?.isocenterPosition ?? beamB?.controlPoints[0]?.isocenterPosition
+  );
   const showOffTargetA =
     offTargetDistanceA != null && offTargetDistanceA > OFF_TARGET_DISTANCE_MM;
   const showOffTargetB =
@@ -279,6 +312,7 @@ export function CPComparisonViewer({
                             height={Math.round((size.width / 2 - 20) * 0.89)}
                             targetOutline={targetOutlineA}
                             targetLabel={targetLabel}
+                            apertureCentroid={metricA?.centroidBEV}
                           />
                         </div>
                         {showOffTargetA && (
@@ -286,7 +320,7 @@ export function CPComparisonViewer({
                             Target centroid is {offTargetDistanceA!.toFixed(0)} mm from Plan A isocentre (&gt;{OFF_TARGET_DISTANCE_MM} mm).
                           </p>
                         )}
-                        <CPDetails cp={cpA} label="A" />
+                        <CPDetails cp={cpA} label="A" metric={metricA} />
                       </>
                     ) : (
                       <div
@@ -315,6 +349,7 @@ export function CPComparisonViewer({
                             height={Math.round((size.width / 2 - 20) * 0.89)}
                             targetOutline={targetOutlineB}
                             targetLabel={targetLabel}
+                            apertureCentroid={metricB?.centroidBEV}
                           />
                         </div>
                         {showOffTargetB && (
@@ -322,7 +357,7 @@ export function CPComparisonViewer({
                             Target centroid is {offTargetDistanceB!.toFixed(0)} mm from Plan B isocentre (&gt;{OFF_TARGET_DISTANCE_MM} mm).
                           </p>
                         )}
-                        <CPDetails cp={cpB} label="B" />
+                        <CPDetails cp={cpB} label="B" metric={metricB} />
                       </>
                     ) : (
                       <div
@@ -354,8 +389,8 @@ export function CPComparisonViewer({
                       height={size.height}
                     />
                     <div className="grid w-full grid-cols-2 gap-4 text-sm">
-                      <CPDetails cp={cpA} label="A" />
-                      <CPDetails cp={cpB} label="B" />
+                      <CPDetails cp={cpA} label="A" metric={metricA} />
+                      <CPDetails cp={cpB} label="B" metric={metricB} />
                     </div>
                   </div>
                 )}
@@ -371,7 +406,17 @@ export function CPComparisonViewer({
 
         {/* Difference indicators */}
         {cpA && cpB && (
-          <div className="rounded-lg border bg-muted/30 p-3">
+          <div className="rounded-lg border bg-muted/30 p-3 space-y-2.5">
+            {frameOfReferenceStatus && frameOfReferenceStatus !== 'match' && (
+              <div className="flex items-start gap-2 rounded-md border border-[hsl(var(--status-warning))]/40 bg-[hsl(var(--status-warning))]/10 px-2.5 py-1.5 text-xs">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[hsl(var(--status-warning))]" />
+                <span>
+                  {frameOfReferenceStatus === 'mismatch'
+                    ? 'Different Frame of Reference UIDs (0020,0052): absolute patient positions come from different CT/MR coordinate frames and require a DICOM registration (REG) to compare directly.'
+                    : 'Frame of Reference UID (0020,0052) missing in one or both plans: absolute coordinate frame match cannot be verified.'}
+                </span>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-4 text-sm">
               <div>
                 <span className="text-muted-foreground">Gantry Δ:</span>
@@ -393,6 +438,31 @@ export function CPComparisonViewer({
                   {metersetDiff.toFixed(1)}%
                 </span>
               </div>
+              <div>
+                <span className="text-muted-foreground">BEV Δ (A−B):</span>
+                <span className="ml-2 font-mono">
+                  {deltaBEV ? `(${deltaBEV[0].toFixed(1)}, ${deltaBEV[1].toFixed(1)}) mm` : '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-muted-foreground">3D Abs. |Δ|:</span>
+                <span className={cn(
+                  'ml-2 font-mono font-medium',
+                  dist3D != null && dist3D > 2 && 'text-[hsl(var(--status-warning))]',
+                  dist3D != null && dist3D > 5 && 'text-destructive'
+                )}>
+                  {dist3D !== null ? `${dist3D.toFixed(2)} mm` : '—'}
+                </span>
+              </div>
+              {isoDiff && (
+                <div className="col-span-2">
+                  <span className="text-muted-foreground">Isocentre Δ (A−B):</span>
+                  <span className="ml-2 font-mono">
+                    ({isoDiff.delta[0].toFixed(1)}, {isoDiff.delta[1].toFixed(1)}, {isoDiff.delta[2].toFixed(1)}) mm
+                    {' · '}|Δiso| = {isoDiff.distance.toFixed(2)} mm
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         )}

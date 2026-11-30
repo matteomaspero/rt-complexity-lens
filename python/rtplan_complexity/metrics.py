@@ -28,6 +28,10 @@ from .conformality import (
     project_patient_point_to_bev,
     project_target_to_bev,
 )
+from .centroid import (
+    calculate_beam_mean_centroid,
+    calculate_control_point_centroid,
+)
 
 from .types import (
     RTPlan,
@@ -514,7 +518,9 @@ def get_max_leaf_travel(
 def calculate_control_point_metrics(
     current_cp: ControlPoint,
     previous_cp: Optional[ControlPoint],
-    leaf_widths: List[float]
+    leaf_widths: List[float],
+    leaf_boundaries: Optional[List[float]] = None,
+    patient_position: Optional[str] = None,
 ) -> ControlPointMetrics:
     """Calculate metrics for a single control point."""
     aperture_area = calculate_aperture_area(
@@ -539,6 +545,12 @@ def calculate_control_point_metrics(
     meterset_weight = current_cp.cumulative_meterset_weight - (
         previous_cp.cumulative_meterset_weight if previous_cp else 0
     )
+    centroid_bev, centroid_patient = calculate_control_point_centroid(
+        current_cp,
+        leaf_widths,
+        leaf_boundaries,
+        patient_position,
+    )
     
     return ControlPointMetrics(
         control_point_index=current_cp.index,
@@ -549,6 +561,8 @@ def calculate_control_point_metrics(
         meterset_weight=max(0, meterset_weight),
         aperture_perimeter=aperture_perimeter,
         small_aperture_flags=small_aperture_flags,
+        centroid_bev=centroid_bev,
+        centroid_patient=centroid_patient,
     )
 
 
@@ -719,8 +733,15 @@ def calculate_beam_metrics(
     for i, cp in enumerate(beam.control_points):
         prev_cp = beam.control_points[i - 1] if i > 0 else None
         control_point_metrics.append(
-            calculate_control_point_metrics(cp, prev_cp, beam.mlc_leaf_widths)
+            calculate_control_point_metrics(
+                cp,
+                prev_cp,
+                beam.mlc_leaf_widths,
+                leaf_bounds,
+                beam.patient_position,
+            )
         )
+    mean_centroid_bev, mean_centroid_patient = calculate_beam_mean_centroid(control_point_metrics)
     
     # ===== CA-based UCoMx metrics =====
     # For electron beams: Initialize MLC-based metrics as None (electrons use fixed applicators, not MLCs)
@@ -1189,6 +1210,8 @@ def calculate_beam_metrics(
         ATR=ATR,
         MARG=MARG,
         MARGMIN=MARGMIN,
+        mean_centroid_bev=mean_centroid_bev,
+        mean_centroid_patient=mean_centroid_patient,
         control_point_metrics=control_point_metrics,
     )
 

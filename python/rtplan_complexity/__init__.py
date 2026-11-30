@@ -57,13 +57,22 @@ from .conformality import (
     calculate_plan_conformality,
     pick_default_target,
 )
+from .centroid import (
+    calculate_aperture_centroid_bev,
+    bev_point_to_patient,
+    calculate_control_point_centroid,
+    calculate_beam_mean_centroid,
+    check_frame_of_reference,
+    centroid_distance_3d,
+    FrameOfReferenceCheck,
+)
 from .metrics import (
     calculate_plan_metrics,
     calculate_beam_metrics,
     calculate_control_point_metrics,
 )
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 __all__ = [
     # Types
     "RTPlan",
@@ -87,6 +96,13 @@ __all__ = [
     "pick_default_target",
     "calculate_beam_conformality",
     "calculate_plan_conformality",
+    "calculate_aperture_centroid_bev",
+    "bev_point_to_patient",
+    "calculate_control_point_centroid",
+    "calculate_beam_mean_centroid",
+    "check_frame_of_reference",
+    "centroid_distance_3d",
+    "FrameOfReferenceCheck",
     "calculate_plan_metrics",
     "calculate_beam_metrics",
     "calculate_control_point_metrics",

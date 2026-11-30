@@ -21,6 +21,7 @@ from shapely.geometry import MultiPoint, MultiPolygon, Point, Polygon
 from shapely.ops import unary_union
 
 from .types import Beam, ControlPoint, RTPlan, Structure
+from .centroid import patient_to_iec_support
 
 Point2D = Tuple[float, float]
 
@@ -72,6 +73,7 @@ def project_patient_point_to_bev(
     patient_support_angle: float = 0.0,
     isocenter: Optional[Sequence[float]] = None,
     sad: float = DEFAULT_SAD,
+    patient_position: Optional[str] = None,
 ) -> Point2D:
     """
     Project a patient-coordinate point (DICOM patient LPS, mm) to the BEV plane
@@ -80,20 +82,18 @@ def project_patient_point_to_bev(
     """
     iso = isocenter or (0.0, 0.0, 0.0)
 
-    # DICOM patient (x=left, y=posterior, z=superior) -> IEC fixed (X=left, Y=cranial, Z=anterior)
+    # DICOM patient LPS -> IEC 61217 patient-support axes (accounting for PatientPosition)
     dx = point[0] - iso[0]
     dy = point[1] - iso[1]
     dz = point[2] - iso[2]
-    X = dx
-    Y = dz
-    Z = -dy
+    X, Y, Z = patient_to_iec_support(dx, dy, dz, patient_position)
 
-    # Couch rotation about the vertical (Y) axis
+    # Couch rotation about the vertical (Z) axis: Patient Support -> Fixed room
     psi = math.radians(patient_support_angle or 0.0)
     if psi != 0.0:
-        cos_p = math.cos(-psi)
-        sin_p = math.sin(-psi)
-        X, Z = X * cos_p - Z * sin_p, X * sin_p + Z * cos_p
+        cos_p = math.cos(psi)
+        sin_p = math.sin(psi)
+        X, Y = X * cos_p - Y * sin_p, X * sin_p + Y * cos_p
 
     # Gantry rotation about Y: gantry 0 = source at +Z (anterior)
     g = math.radians(gantry_angle)
@@ -123,6 +123,7 @@ def project_target_to_bev(
     structure: Structure,
     cp: ControlPoint,
     sad: float = DEFAULT_SAD,
+    patient_position: Optional[str] = None,
 ) -> Optional[Polygon]:
     """
     Target silhouette in the BEV/MLC frame for one control point.
@@ -139,6 +140,7 @@ def project_target_to_bev(
                     patient_support_angle=cp.patient_support_angle or 0.0,
                     isocenter=cp.isocenter_position,
                     sad=sad,
+                    patient_position=patient_position,
                 )
             )
     if len(projected) < 3:
@@ -292,7 +294,7 @@ def calculate_beam_conformality(
     n_cps = len(beam.control_points)
 
     for i, cp in enumerate(beam.control_points):
-        target = project_target_to_bev(structure, cp, sad)
+        target = project_target_to_bev(structure, cp, sad, beam.patient_position)
         aperture = build_aperture_polygon(cp, bounds, beam.mlc_leaf_widths)
         result = compute_conformality(aperture, target)
         per_cp.append(result)

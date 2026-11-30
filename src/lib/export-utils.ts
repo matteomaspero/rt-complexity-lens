@@ -114,6 +114,16 @@ function formatIsocenter(bm: BeamMetrics): string {
   return `${x.toFixed(1)} ${y.toFixed(1)} ${z.toFixed(1)}`;
 }
 
+function formatPoint2D(pt?: [number, number] | null): string {
+  if (!pt) return '';
+  return `${pt[0].toFixed(2)} ${pt[1].toFixed(2)}`;
+}
+
+function formatPoint3D(pt?: [number, number, number] | null): string {
+  if (!pt) return '';
+  return `${pt[0].toFixed(2)} ${pt[1].toFixed(2)} ${pt[2].toFixed(2)}`;
+}
+
 function formatTablePos(bm: BeamMetrics): string {
   const parts: string[] = [];
   if (bm.tableTopVertical !== undefined) parts.push(bm.tableTopVertical.toFixed(1));
@@ -144,6 +154,8 @@ export const PLAN_COLUMNS: ColumnDef[] = [
 
   { key: 'machine', header: 'Machine', category: 'Plan Info', decimals: 0, extract: p => p.plan.treatmentMachineName ?? '', extractBeam: () => undefined },
   { key: 'institution', header: 'Institution', category: 'Plan Info', decimals: 0, extract: p => p.plan.institutionName ?? '', extractBeam: () => undefined },
+  { key: 'patientPosition', header: 'Patient Position', category: 'Plan Info', decimals: 0, extract: p => p.plan.patientPosition ?? '', extractBeam: () => undefined },
+  { key: 'frameOfReferenceUID', header: 'Frame of Reference UID', category: 'Plan Info', decimals: 0, extract: p => p.plan.frameOfReferenceUID ?? '', extractBeam: () => undefined },
 
   // ── Row Identifiers ──
   { key: 'beam', header: 'Beam', category: 'Row', decimals: 0, extract: () => 'ALL', extractBeam: bm => `${bm.beamNumber}-${bm.beamName}` },
@@ -155,6 +167,8 @@ export const PLAN_COLUMNS: ColumnDef[] = [
   { key: 'tableAngle', header: 'Table Angle (°)', category: 'Beam Geometry', decimals: 1, beamOnly: true, extract: () => undefined, extractBeam: bm => bm.patientSupportAngle },
   { key: 'isocenter', header: 'Isocenter (mm)', category: 'Beam Geometry', decimals: 0, beamOnly: true, extract: () => undefined, extractBeam: bm => formatIsocenter(bm) },
   { key: 'tablePosition', header: 'Table Position (V,L,Lat)', category: 'Beam Geometry', decimals: 0, beamOnly: true, extract: () => undefined, extractBeam: bm => formatTablePos(bm) },
+  { key: 'meanCentroidBEV', header: 'Mean Centroid BEV (X Y mm)', category: 'Beam Geometry', decimals: 0, beamOnly: true, extract: () => undefined, extractBeam: bm => formatPoint2D(bm.meanCentroidBEV) },
+  { key: 'meanCentroidPatient', header: 'Mean Centroid Patient (x y z mm)', category: 'Beam Geometry', decimals: 0, beamOnly: true, extract: () => undefined, extractBeam: bm => formatPoint3D(bm.meanCentroidPatient) },
 
   // ── Prescription (plan-only) ──
   { key: 'prescribedDose', header: 'Rx Dose (Gy)', category: 'Prescription', decimals: 2, planOnly: true, extract: p => metricVal(p.metrics, 'prescribedDose'), extractBeam: () => undefined },
@@ -272,6 +286,58 @@ export function beamsToCSV(plans: ExportablePlan[]): string {
   return plansToCSV(plans);
 }
 
+/** Per-control-point CSV including aperture centroid in BEV and absolute patient coordinates. */
+export function controlPointsToCSV(exportable: ExportablePlan): string {
+  const headers = [
+    'Plan Label',
+    'Frame of Reference UID',
+    'Patient Position',
+    'Beam',
+    'CP Index',
+    'Gantry (deg)',
+    'Collimator (deg)',
+    'Couch (deg)',
+    'Cumulative Meterset Weight',
+    'Aperture Area (mm2)',
+    'Centroid BEV X (mm)',
+    'Centroid BEV Y (mm)',
+    'Centroid Patient X (mm)',
+    'Centroid Patient Y (mm)',
+    'Centroid Patient Z (mm)',
+  ];
+  const rows: string[] = [headers.join(',')];
+
+  for (const beam of exportable.plan.beams) {
+    const bm = exportable.metrics.beamMetrics.find((m) => m.beamNumber === beam.beamNumber);
+    const pos = beam.patientPosition ?? exportable.plan.patientPosition ?? '';
+    for (let i = 0; i < beam.controlPoints.length; i++) {
+      const cp = beam.controlPoints[i];
+      const cpm = bm?.controlPointMetrics[i];
+      rows.push(
+        [
+          escapeCSV(exportable.plan.planLabel),
+          escapeCSV(exportable.plan.frameOfReferenceUID ?? ''),
+          escapeCSV(pos),
+          escapeCSV(`${beam.beamNumber}-${beam.beamName}`),
+          String(cp.index),
+          fmtNum(cp.gantryAngle, 2),
+          fmtNum(cp.beamLimitingDeviceAngle, 2),
+          fmtNum(cp.patientSupportAngle ?? 0, 2),
+          fmtNum(cp.cumulativeMetersetWeight, 6),
+          fmtNum(cpm?.apertureArea, 2),
+          fmtNum(cpm?.centroidBEV?.[0], 3),
+          fmtNum(cpm?.centroidBEV?.[1], 3),
+          fmtNum(cpm?.centroidPatient?.[0], 3),
+          fmtNum(cpm?.centroidPatient?.[1], 3),
+          fmtNum(cpm?.centroidPatient?.[2], 3),
+        ].join(',')
+      );
+    }
+  }
+
+  return rows.join('\n');
+}
+
 // ---------------------------------------------------------------------------
 // JSON generator
 // ---------------------------------------------------------------------------
@@ -326,6 +392,8 @@ export function plansToJSON(plans: ExportablePlan[], options: ExportJSONOptions)
         energy: getDominantEnergy(p.plan),
         machine: p.plan.treatmentMachineName,
         institution: p.plan.institutionName,
+        patientPosition: p.plan.patientPosition,
+        frameOfReferenceUID: p.plan.frameOfReferenceUID,
       };
 
       // All metrics as flat object
@@ -349,6 +417,11 @@ export function plansToJSON(plans: ExportablePlan[], options: ExportJSONOptions)
             if (val !== undefined && val !== '') bmData[col.key] = val;
           }
         }
+        bmData.controlPointCentroids = bm.controlPointMetrics.map(cpm => ({
+          controlPointIndex: cpm.controlPointIndex,
+          centroidBEV: cpm.centroidBEV ?? null,
+          centroidPatient: cpm.centroidPatient ?? null,
+        }));
         return bmData;
       });
 

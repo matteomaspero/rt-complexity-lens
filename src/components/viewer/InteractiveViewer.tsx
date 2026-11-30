@@ -20,6 +20,7 @@ import {
   ComplexityHeatmap,
   BeamSummaryCard,
 } from '@/components/viewer';
+import { ApertureCentroidPanel } from '@/components/viewer/ApertureCentroidPanel';
 import { MetricsSettings } from '@/components/viewer/MetricsSettings';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
@@ -27,9 +28,9 @@ import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 import { Logo } from '@/components/ui/logo';
-import { HelpCircle, ChevronDown, Home, Github, FileCode2 } from 'lucide-react';
+import { HelpCircle, ChevronDown, Home, Github, FileCode2, AlertTriangle } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { calculatePlanMetrics } from '@/lib/dicom';
+import { calculatePlanMetrics, checkFrameOfReference } from '@/lib/dicom';
 import { projectTargetToBEV, pickDefaultTargetIndex } from '@/lib/dicom/conformality';
 import { StructureSelector } from '@/components/viewer/StructureSelector';
 import { DicomTagBrowser } from '@/components/viewer/DicomTagBrowser';
@@ -168,8 +169,30 @@ export const InteractiveViewer = forwardRef<HTMLDivElement, object>(
     if (!currentCP || !loadedStructures || selectedStructureIndex === null) return undefined;
     const structure = loadedStructures[selectedStructureIndex];
     if (!structure) return undefined;
-    return projectTargetToBEV(structure, currentCP, currentBeam?.sourceAxisDistance);
-  }, [currentCP, currentBeam, loadedStructures, selectedStructureIndex]);
+    return projectTargetToBEV(
+      structure,
+      currentCP,
+      currentBeam?.sourceAxisDistance,
+      currentBeam?.patientPosition ?? sessionPlan?.plan.patientPosition
+    );
+  }, [currentCP, currentBeam, loadedStructures, selectedStructureIndex, sessionPlan?.plan.patientPosition]);
+
+  const currentBeamMetrics = sessionPlan?.metrics.beamMetrics[selectedBeamIndex];
+  const currentCPMetrics = currentBeamMetrics?.controlPointMetrics[currentCPIndex];
+  const selectedStructure =
+    selectedStructureIndex !== null && loadedStructures
+      ? loadedStructures[selectedStructureIndex]
+      : undefined;
+  const structFoRCheck = useMemo(
+    () =>
+      selectedStructure && sessionPlan
+        ? checkFrameOfReference(
+            sessionPlan.plan.frameOfReferenceUID,
+            selectedStructure.frameOfReferenceUID
+          )
+        : null,
+    [selectedStructure, sessionPlan]
+  );
 
 
   // Recalculate metrics when the target structure or the machine preset changes
@@ -406,6 +429,17 @@ export const InteractiveViewer = forwardRef<HTMLDivElement, object>(
             </div>
           </div>
 
+          {structFoRCheck && structFoRCheck.status !== 'match' && (
+            <div className="mt-3 flex items-center gap-2 rounded-md border border-[hsl(var(--status-warning))]/40 bg-[hsl(var(--status-warning))]/10 px-3 py-1.5 text-xs text-foreground">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--status-warning))]" />
+              <span>
+                {structFoRCheck.status === 'mismatch'
+                  ? 'Frame of Reference UID mismatch between RTPLAN and RTSTRUCT — target BEV projection may not align without a registration.'
+                  : 'Frame of Reference UID missing in RTPLAN or RTSTRUCT — coordinate alignment cannot be verified.'}
+              </span>
+            </div>
+          )}
+
           {/* Beam Selector */}
           {sessionPlan.plan.beams.length > 1 && (
             <div className="mt-4">
@@ -493,6 +527,7 @@ export const InteractiveViewer = forwardRef<HTMLDivElement, object>(
                         leafWidths={currentBeam.mlcLeafWidths}
                         jawPositions={currentCP.jawPositions}
                         targetOutline={targetOutline}
+                        apertureCentroid={currentCPMetrics?.centroidBEV}
                         width={size.width}
                         height={size.height}
                       />
@@ -532,6 +567,17 @@ export const InteractiveViewer = forwardRef<HTMLDivElement, object>(
                   <GantrySpeedChart
                     controlPoints={currentBeam.controlPoints}
                     currentIndex={currentCPIndex}
+                    height={200}
+                  />
+                </div>
+
+                {/* Aperture Centroid */}
+                <div data-chart-section="Aperture Centroid">
+                  <ApertureCentroidPanel
+                    beam={currentBeam}
+                    beamMetrics={currentBeamMetrics}
+                    currentIndex={currentCPIndex}
+                    patientPosition={currentBeam.patientPosition ?? sessionPlan.plan.patientPosition}
                     height={200}
                   />
                 </div>

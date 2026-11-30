@@ -12,6 +12,7 @@
  */
 import polygonClipping from 'polygon-clipping';
 import type { Beam, ControlPoint, RTPlan, Structure } from './types';
+import { patientToIecSupport } from './aperture-centroid';
 
 export type Point2D = [number, number];
 export type Ring = Point2D[];
@@ -165,28 +166,29 @@ export function projectPatientPointToBEV(
     patientSupportAngle?: number;
     isocenter?: readonly [number, number, number];
     sad?: number;
+    patientPosition?: string | null;
   }
 ): Point2D {
   const iso = options.isocenter ?? [0, 0, 0];
   const sad = options.sad ?? DEFAULT_SAD;
 
-  // DICOM patient (x=left, y=posterior, z=superior) -> IEC fixed (X=left, Y=cranial, Z=anterior)
+  // DICOM patient LPS -> IEC 61217 patient-support axes (accounting for PatientPosition)
   const dx = point[0] - iso[0];
   const dy = point[1] - iso[1];
   const dz = point[2] - iso[2];
-  let X = dx;
-  let Y = dz;
-  let Z = -dy;
+  const [xInit, yInit, Z] = patientToIecSupport(dx, dy, dz, options.patientPosition);
+  let X = xInit;
+  let Y = yInit;
 
-  // Couch rotation about the vertical (Y) axis
+  // Couch rotation about the vertical (Z) axis: Patient Support -> Fixed room
   const psi = ((options.patientSupportAngle ?? 0) * Math.PI) / 180;
   if (psi !== 0) {
-    const cosP = Math.cos(-psi);
-    const sinP = Math.sin(-psi);
-    const Xr = X * cosP - Z * sinP;
-    const Zr = X * sinP + Z * cosP;
+    const cosP = Math.cos(psi);
+    const sinP = Math.sin(psi);
+    const Xr = X * cosP - Y * sinP;
+    const Yr = X * sinP + Y * cosP;
     X = Xr;
-    Z = Zr;
+    Y = Yr;
   }
 
   // Gantry rotation about Y: gantry 0 = source at +Z (anterior)
@@ -224,7 +226,8 @@ export function projectPatientPointToBEV(
 export function projectTargetToBEV(
   structure: Structure,
   cp: ControlPoint,
-  sad = DEFAULT_SAD
+  sad = DEFAULT_SAD,
+  patientPosition?: string | null
 ): MultiPolygon {
   const projected: Point2D[] = [];
   for (const contour of structure.contours) {
@@ -236,6 +239,7 @@ export function projectTargetToBEV(
           patientSupportAngle: cp.patientSupportAngle,
           isocenter: cp.isocenterPosition,
           sad,
+          patientPosition,
         })
       );
     }
@@ -368,7 +372,7 @@ export function calculateBeamConformality(
 
   for (let i = 0; i < beam.controlPoints.length; i++) {
     const cp = beam.controlPoints[i];
-    const target = projectTargetToBEV(structure, cp, sad);
+    const target = projectTargetToBEV(structure, cp, sad, beam.patientPosition);
     const aperture = buildAperturePolygon(cp, beam.mlcLeafBoundaries, beam.mlcLeafWidths);
     const result = computeConformality(aperture, target);
     perControlPoint.push(result);

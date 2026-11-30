@@ -14,6 +14,7 @@ export interface Structure {
   number: number;
   referenceROINumber?: number;
   roiDisplayColor?: [number, number, number]; // RGB
+  frameOfReferenceUID?: string; // Referenced Frame of Reference UID (0020,0052 / 3006,0024)
   contours: ContourSequence[];
 }
 
@@ -72,6 +73,7 @@ export interface Beam {
   isFFF?: boolean; // Flattening-filter-free beam, derived from the fluence mode tags
   doseRateSet?: number; // Planned dose rate from the plan file (DICOM 300A,0115), MU/min
   treatmentMachineName?: string; // Treatment machine name per beam (DICOM 300A,00B2)
+  patientPosition?: string; // Resolved PatientPosition (0018,5100), e.g. 'HFS', 'FFS'
 
 }
 
@@ -108,6 +110,8 @@ export interface RTPlan {
   // Plan Configuration
   rtPlanGeometry: 'PATIENT' | 'TREATMENT_DEVICE';
   planIntent?: 'CURATIVE' | 'PALLIATIVE' | 'PROPHYLACTIC' | 'VERIFICATION' | 'MACHINE_QA';
+  frameOfReferenceUID?: string; // DICOM Frame of Reference UID (0020,0052)
+  patientPosition?: string; // PatientPosition (0018,5100) from PatientSetupSequence (300A,0180)
   
   // Treatment Machine
   treatmentMachineName?: string;
@@ -157,6 +161,9 @@ export interface ControlPointMetrics {
   ATR?: number; // Aperture area / projected target area
   MARG?: number; // Mean aperture-edge to target-edge distance (mm)
   MARGMIN?: number; // Minimum aperture-edge to target-edge distance (mm)
+  // Aperture centroid (mm)
+  centroidBEV?: [number, number] | null; // Area-weighted [x, y] in BEV/MLC plane at isocentre
+  centroidPatient?: [number, number, number] | null; // Absolute [x, y, z] in DICOM patient LPS
 }
 
 
@@ -250,6 +257,8 @@ export interface BeamMetrics {
   ATR?: number; // Aperture / projected target area ratio (MU-weighted)
   MARG?: number; // Mean aperture-to-target margin (mm, MU-weighted)
   MARGMIN?: number; // Minimum aperture-to-target margin across control points (mm)
+  meanCentroidBEV?: [number, number] | null; // MU-weighted mean BEV centroid [x, y] (mm)
+  meanCentroidPatient?: [number, number, number] | null; // MU-weighted mean patient centroid [x, y, z] (mm)
 
   
   // Per-control-point data

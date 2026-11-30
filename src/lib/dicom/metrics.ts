@@ -23,6 +23,10 @@ import {
   type BeamConformality,
 } from './conformality';
 import { resolveBeamDoseRate } from './dose-rate';
+import {
+  calculateBeamMeanCentroid,
+  calculateControlPointCentroid,
+} from './aperture-centroid';
 
 
 
@@ -513,7 +517,9 @@ function getMaxLeafTravel(
 function calculateControlPointMetrics(
   currentCP: ControlPoint,
   previousCP: ControlPoint | null,
-  leafWidths: number[]
+  leafWidths: number[],
+  leafBoundaries?: number[],
+  patientPosition?: string
 ): ControlPointMetrics {
   const apertureArea = calculateApertureArea(
     currentCP.mlcPositions,
@@ -538,6 +544,12 @@ function calculateControlPointMetrics(
   
   const metersetWeight = currentCP.cumulativeMetersetWeight - 
     (previousCP?.cumulativeMetersetWeight ?? 0);
+  const { centroidBEV, centroidPatient } = calculateControlPointCentroid(
+    currentCP,
+    leafWidths,
+    leafBoundaries,
+    patientPosition
+  );
   
   return {
     controlPointIndex: currentCP.index,
@@ -548,6 +560,8 @@ function calculateControlPointMetrics(
     metersetWeight: Math.max(0, metersetWeight),
     aperturePerimeter,
     smallApertureFlags,
+    centroidBEV,
+    centroidPatient,
   };
 }
 
@@ -680,9 +694,16 @@ function calculateBeamMetrics(
     const cp = beam.controlPoints[i];
     const prevCP = i > 0 ? beam.controlPoints[i - 1] : null;
     controlPointMetrics.push(
-      calculateControlPointMetrics(cp, prevCP, beam.mlcLeafWidths)
+      calculateControlPointMetrics(
+        cp,
+        prevCP,
+        beam.mlcLeafWidths,
+        leafBounds,
+        beam.patientPosition
+      )
     );
   }
+  const { meanCentroidBEV, meanCentroidPatient } = calculateBeamMeanCentroid(controlPointMetrics);
   
   // ===== CA-based UCoMx metrics =====
   // Pass 1: Find min_gap across ALL CPs
@@ -1163,6 +1184,8 @@ function calculateBeamMetrics(
     ATR: conformality?.ATR,
     MARG: conformality?.MARG,
     MARGMIN: conformality?.MARGMIN,
+    meanCentroidBEV,
+    meanCentroidPatient,
     controlPointMetrics,
   };
 }

@@ -32,6 +32,7 @@ RTp-lens offers four analysis modes for different workflows:
 Upload a single DICOM-RT Plan file for detailed analysis:
 - Interactive control point navigation with playback animation
 - MLC aperture, gantry, and collimator visualization
+- Per-control-point aperture centroid tracking in BEV and absolute patient coordinates (IEC 61217, Frame of Reference verification, and Compare Plans 3D |Δ| analysis)
 - Beam summary with MU, gantry range, dose rate statistics
 - Delivery timeline charts (segment duration, gantry/MLC speeds)
 - Complexity heatmaps (LSV, AAV, aperture area per CP)

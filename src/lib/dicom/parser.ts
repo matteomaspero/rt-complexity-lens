@@ -18,9 +18,14 @@ const TAGS = {
   SOPInstanceUID: 'x00080018',
   Manufacturer: 'x00080070',
   InstitutionName: 'x00080080',
+  FrameOfReferenceUID: 'x00200052',
   
   // Sequences
   BeamSequence: 'x300a00b0',
+  PatientSetupSequence: 'x300a0180',
+  PatientSetupNumber: 'x300a0182',
+  PatientPosition: 'x00185100',
+  ReferencedPatientSetupNumber: 'x300c006a',
   FractionGroupSequence: 'x300a0070',
   ControlPointSequence: 'x300a0111',
   BeamLimitingDeviceSequence: 'x300a00b6',
@@ -484,7 +489,11 @@ function generateEnergyLabel(
   return `${Math.round(energy)} MeV`;
 }
 
-function parseBeam(beamDataSet: dicomParser.DataSet): Beam {
+function parseBeam(
+  beamDataSet: dicomParser.DataSet,
+  patientSetupMap?: Map<number, string>,
+  defaultPatientPosition?: string
+): Beam {
   const beamNumber = getInt(beamDataSet, TAGS.BeamNumber);
   const beamName = getString(beamDataSet, TAGS.BeamName) || `Beam ${beamNumber}`;
   const beamType = getString(beamDataSet, TAGS.BeamType) as 'STATIC' | 'DYNAMIC';
@@ -492,6 +501,12 @@ function parseBeam(beamDataSet: dicomParser.DataSet): Beam {
   const finalMW = getFloat(beamDataSet, TAGS.FinalCumulativeMetersetWeight);
   const radiationType = getString(beamDataSet, TAGS.RadiationType) || 'PHOTON';
   const treatmentMachineName = getString(beamDataSet, TAGS.TreatmentMachineName) || undefined;
+  const refSetupNum = beamDataSet.elements[TAGS.ReferencedPatientSetupNumber]
+    ? getInt(beamDataSet, TAGS.ReferencedPatientSetupNumber)
+    : undefined;
+  const patientPosition =
+    (refSetupNum !== undefined ? patientSetupMap?.get(refSetupNum) : undefined) ??
+    defaultPatientPosition;
   
   const { widths, boundaries, numLeaves } = getLeafWidths(beamDataSet);
   
@@ -589,6 +604,7 @@ function parseBeam(beamDataSet: dicomParser.DataSet): Beam {
     isFFF,
     doseRateSet,
     treatmentMachineName,
+    patientPosition,
 
   };
 }
@@ -719,13 +735,30 @@ export function parseRTPlan(arrayBuffer: ArrayBuffer, fileName: string): RTPlan 
   }
 
   
+  // Parse PatientSetupSequence (300A,0180) for PatientPosition (0018,5100)
+  const patientSetupMap = new Map<number, string>();
+  let defaultPatientPosition: string | undefined;
+  const psSeq = dataSet.elements[TAGS.PatientSetupSequence];
+  if (psSeq && psSeq.items) {
+    for (const item of psSeq.items) {
+      if (!item.dataSet) continue;
+      const pos = getString(item.dataSet, TAGS.PatientPosition).replace(/\0/g, '').trim();
+      if (!pos) continue;
+      if (!defaultPatientPosition) defaultPatientPosition = pos;
+      if (item.dataSet.elements[TAGS.PatientSetupNumber]) {
+        patientSetupMap.set(getInt(item.dataSet, TAGS.PatientSetupNumber), pos);
+      }
+    }
+  }
+  const frameOfReferenceUID = getString(dataSet, TAGS.FrameOfReferenceUID).replace(/\0/g, '').trim() || undefined;
+
   // Parse beams
   const beams: Beam[] = [];
   const beamSeq = dataSet.elements[TAGS.BeamSequence];
   if (beamSeq && beamSeq.items) {
     for (const item of beamSeq.items) {
       if (item.dataSet) {
-        beams.push(parseBeam(item.dataSet));
+        beams.push(parseBeam(item.dataSet, patientSetupMap, defaultPatientPosition));
       }
     }
   }
@@ -793,6 +826,8 @@ export function parseRTPlan(arrayBuffer: ArrayBuffer, fileName: string): RTPlan 
     planDate: undefined, // Anonymized - dates can be identifying
     planTime: undefined, // Anonymized - times can be identifying
     rtPlanGeometry: 'PATIENT',
+    frameOfReferenceUID,
+    patientPosition: defaultPatientPosition,
     treatmentMachineName: beams[0] ? getString(dataSet, TAGS.TreatmentMachineName) : undefined,
     manufacturer: getString(dataSet, TAGS.Manufacturer),
     institutionName: anonymizedInstitution,
@@ -831,12 +866,32 @@ export function parseRTSTRUCT(arrayBuffer: ArrayBuffer, fileName: string = ''): 
     const STRUCTURE_SET_ROI_SEQ = 'x30060020';
     const ROI_NUMBER = 'x30060022'; // (3006,0022) ROI Number
     const ROI_NAME = 'x30060026'; // (3006,0026) ROI Name
+    const REF_FOR_SEQ = 'x30060010'; // (3006,0010) Referenced Frame of Reference Sequence
+    const REF_FOR_UID = 'x30060024'; // (3006,0024) Referenced Frame of Reference UID (per ROI)
+    const FOR_UID = 'x00200052'; // (0020,0052) Frame of Reference UID
 
     const cleanName = (value: string): string =>
       value.replace(/\0/g, '').trim();
 
-    // Build map of ROI numbers to names
+    // File-level Frame of Reference UID (fallback when ROI-level tag is absent)
+    let fileFrameOfReferenceUID = cleanName(getString(dataSet, FOR_UID));
+    if (!fileFrameOfReferenceUID) {
+      const refForSeq = dataSet.elements[REF_FOR_SEQ];
+      if (refForSeq?.items) {
+        for (const item of refForSeq.items) {
+          if (!item.dataSet) continue;
+          const uid = cleanName(getString(item.dataSet, FOR_UID));
+          if (uid) {
+            fileFrameOfReferenceUID = uid;
+            break;
+          }
+        }
+      }
+    }
+
+    // Build map of ROI numbers to names and per-ROI Frame of Reference UIDs
     const roiNameMap = new Map<number, string>();
+    const roiFoRMap = new Map<number, string>();
     try {
       const ssRoiSeq = dataSet.elements[STRUCTURE_SET_ROI_SEQ];
       if (ssRoiSeq && ssRoiSeq.items) {
@@ -844,6 +899,8 @@ export function parseRTSTRUCT(arrayBuffer: ArrayBuffer, fileName: string = ''): 
           const roiNum = parseInt(getString(item.dataSet, ROI_NUMBER)) || 0;
           const roiName = cleanName(getString(item.dataSet, ROI_NAME) || '') || `ROI_${roiNum}`;
           roiNameMap.set(roiNum, roiName);
+          const roiUid = cleanName(getString(item.dataSet, REF_FOR_UID));
+          if (roiUid) roiFoRMap.set(roiNum, roiUid);
         }
       }
     } catch (e) {
@@ -892,10 +949,12 @@ export function parseRTSTRUCT(arrayBuffer: ArrayBuffer, fileName: string = ''): 
           }
           
           if (contours.length > 0) {
+            const uid = roiFoRMap.get(refROINum) || fileFrameOfReferenceUID || undefined;
             structures.set(structName, {
               name: structName,
               number: refROINum,
               referenceROINumber: refROINum,
+              frameOfReferenceUID: uid,
               contours,
             });
           }

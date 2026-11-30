@@ -87,6 +87,18 @@ def _format_isocenter(bm: BeamMetrics) -> str:
     return f"{x:.1f} {y:.1f} {z:.1f}"
 
 
+def _format_point_2d(pt) -> str:
+    if not pt:
+        return ""
+    return f"{pt[0]:.2f} {pt[1]:.2f}"
+
+
+def _format_point_3d(pt) -> str:
+    if not pt:
+        return ""
+    return f"{pt[0]:.2f} {pt[1]:.2f} {pt[2]:.2f}"
+
+
 def _format_table_pos(bm: BeamMetrics) -> str:
     """Format table position (V, L, Lat) as string."""
     parts = []
@@ -181,6 +193,12 @@ def _build_columns(plan: RTPlan, metrics: PlanMetrics) -> List[ColumnDef]:
         ColumnDef("institution", "Institution", "Plan Info", 0,
                   lambda p, m: p.institution_name or "",
                   lambda bm: None),
+        ColumnDef("patientPosition", "Patient Position", "Plan Info", 0,
+                  lambda p, m: p.patient_position or "",
+                  lambda bm: None),
+        ColumnDef("frameOfReferenceUID", "Frame of Reference UID", "Plan Info", 0,
+                  lambda p, m: p.frame_of_reference_uid or "",
+                  lambda bm: None),
 
         # ── Row Identifiers ──
         ColumnDef("beam", "Beam", "Row", 0,
@@ -212,6 +230,14 @@ def _build_columns(plan: RTPlan, metrics: PlanMetrics) -> List[ColumnDef]:
         ColumnDef("tablePosition", "Table Position (V,L,Lat)", "Beam Geometry", 0,
                   lambda p, m: None,
                   lambda bm: _format_table_pos(bm),
+                  beam_only=True),
+        ColumnDef("meanCentroidBEV", "Mean Centroid BEV (X Y mm)", "Beam Geometry", 0,
+                  lambda p, m: None,
+                  lambda bm: _format_point_2d(bm.mean_centroid_bev),
+                  beam_only=True),
+        ColumnDef("meanCentroidPatient", "Mean Centroid Patient (x y z mm)", "Beam Geometry", 0,
+                  lambda p, m: None,
+                  lambda bm: _format_point_3d(bm.mean_centroid_patient),
                   beam_only=True),
 
         # ── Prescription (plan-only) ──
@@ -660,3 +686,55 @@ def batch_to_csv(metrics_list: List[PlanMetrics], file_path: str) -> None:
 def batch_to_json(metrics_list: List[PlanMetrics], file_path: str) -> None:
     """Export batch metrics to JSON."""
     metrics_to_json(metrics_list, file_path, include_beam_details=True)
+
+
+def control_points_to_csv(plan: RTPlan, metrics: PlanMetrics, file_path: Optional[str] = None) -> str:
+    """Export per-control-point geometry and aperture centroids (BEV and patient LPS) to CSV."""
+    headers = [
+        "Plan Label",
+        "Frame of Reference UID",
+        "Patient Position",
+        "Beam",
+        "CP Index",
+        "Gantry (deg)",
+        "Collimator (deg)",
+        "Couch (deg)",
+        "Cumulative Meterset Weight",
+        "Aperture Area (mm2)",
+        "Centroid BEV X (mm)",
+        "Centroid BEV Y (mm)",
+        "Centroid Patient X (mm)",
+        "Centroid Patient Y (mm)",
+        "Centroid Patient Z (mm)",
+    ]
+    rows = [",".join(headers)]
+    for beam in plan.beams:
+        bm = next((m for m in metrics.beam_metrics if m.beam_number == beam.beam_number), None)
+        pos = beam.patient_position or plan.patient_position or ""
+        for i, cp in enumerate(beam.control_points):
+            cpm = bm.control_point_metrics[i] if bm and i < len(bm.control_point_metrics) else None
+            bev = cpm.centroid_bev if cpm else None
+            pat = cpm.centroid_patient if cpm else None
+            rows.append(",".join([
+                _escape_csv(plan.plan_label),
+                _escape_csv(plan.frame_of_reference_uid or ""),
+                _escape_csv(pos),
+                _escape_csv(f"{beam.beam_number}-{beam.beam_name}"),
+                str(cp.index),
+                _fmt_num(cp.gantry_angle, 2),
+                _fmt_num(cp.beam_limiting_device_angle, 2),
+                _fmt_num(cp.patient_support_angle or 0.0, 2),
+                _fmt_num(cp.cumulative_meterset_weight, 6),
+                _fmt_num(cpm.aperture_area if cpm else None, 2),
+                _fmt_num(bev[0] if bev else None, 3),
+                _fmt_num(bev[1] if bev else None, 3),
+                _fmt_num(pat[0] if pat else None, 3),
+                _fmt_num(pat[1] if pat else None, 3),
+                _fmt_num(pat[2] if pat else None, 3),
+            ]))
+    csv_str = "\n".join(rows)
+    if file_path:
+        Path(file_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(file_path, "w", newline="") as f:
+            f.write(csv_str)
+    return csv_str

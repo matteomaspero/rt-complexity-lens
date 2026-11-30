@@ -4,7 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Separator } from '@/components/ui/separator';
 import { Download, Info, AlertTriangle, FileText } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { plansToCSV, downloadFile, type ExportablePlan } from '@/lib/export-utils';
+import { plansToCSV, controlPointsToCSV, downloadFile, type ExportablePlan } from '@/lib/export-utils';
 import { generateSinglePlanPDF, type PDFChartRef } from '@/lib/pdf-report';
 import { useMetricsConfig } from '@/contexts/MetricsConfigContext';
 import { useThresholdConfig } from '@/contexts/ThresholdConfigContext';
@@ -298,6 +298,19 @@ export function MetricsPanel({ metrics, plan, currentBeamIndex, chartContainerRe
     downloadFile(csv, `${safeName}_metrics_${dateStr}.csv`, 'text/csv');
   };
 
+  const handleExportControlPointsCSV = () => {
+    if (!plan) return;
+    const exportable: ExportablePlan = {
+      fileName: plan.planLabel ?? metrics.planLabel ?? 'plan',
+      plan,
+      metrics,
+    };
+    const csv = controlPointsToCSV(exportable);
+    const dateStr = new Date().toISOString().split('T')[0];
+    const safeName = metrics.planLabel.replace(/[^a-zA-Z0-9]/g, '_');
+    downloadFile(csv, `${safeName}_control_points_${dateStr}.csv`, 'text/csv');
+  };
+
   const handleExportPDF = async () => {
     if (!plan) return;
     setPdfLoading(true);
@@ -326,6 +339,10 @@ export function MetricsPanel({ metrics, plan, currentBeamIndex, chartContainerRe
             <Button variant="ghost" size="sm" onClick={handleExportCSV}>
               <Download className="mr-1 h-4 w-4" />
               CSV
+            </Button>
+            <Button variant="ghost" size="sm" onClick={handleExportControlPointsCSV} disabled={!plan} title="Export per-control-point geometry & centroid CSV">
+              <Download className="mr-1 h-4 w-4" />
+              CP CSV
             </Button>
             <Button variant="ghost" size="sm" onClick={handleExportPDF} disabled={pdfLoading || !plan}>
               <FileText className="mr-1 h-4 w-4" />

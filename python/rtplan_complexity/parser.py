@@ -463,7 +463,11 @@ def _generate_energy_label(
     return f"{round(energy)} MeV"
 
 
-def _parse_beam(beam_ds: Dataset) -> Beam:
+def _parse_beam(
+    beam_ds: Dataset,
+    patient_setup_map: Optional[dict] = None,
+    default_patient_position: Optional[str] = None,
+) -> Beam:
     """Parse a single beam from BeamSequence."""
     beam_number = _get_int(beam_ds, "BeamNumber")
     beam_name = _get_string(beam_ds, "BeamName") or f"Beam {beam_number}"
@@ -471,6 +475,16 @@ def _parse_beam(beam_ds: Dataset) -> Beam:
     num_cps = _get_int(beam_ds, "NumberOfControlPoints")
     final_mw = _get_float(beam_ds, "FinalCumulativeMetersetWeight", 1.0)
     radiation_type = _get_string(beam_ds, "RadiationType", "PHOTON")
+    ref_setup_num = (
+        _get_int(beam_ds, "ReferencedPatientSetupNumber")
+        if hasattr(beam_ds, "ReferencedPatientSetupNumber")
+        else None
+    )
+    patient_position = (
+        patient_setup_map.get(ref_setup_num)
+        if (patient_setup_map and ref_setup_num is not None)
+        else None
+    ) or default_patient_position
     
     leaf_widths, leaf_boundaries, num_leaves = _get_leaf_widths(beam_ds)
     
@@ -561,6 +575,7 @@ def _parse_beam(beam_ds: Dataset) -> Beam:
         dose_rate_set=dose_rate_set,
         treatment_machine_name=beam_machine_name,
         source_axis_distance=_get_float(beam_ds, "SourceAxisDistance") or None,
+        patient_position=patient_position,
     )
 
 
@@ -675,12 +690,27 @@ def parse_rtplan(file_path: str) -> RTPlan:
         # Only warn, don't fail - some valid RT Plans have different SOPs
         pass
     
+    # Parse PatientSetupSequence (300A,0180) for PatientPosition (0018,5100)
+    patient_setup_map: dict = {}
+    default_patient_position: Optional[str] = None
+    ps_seq = getattr(ds, "PatientSetupSequence", None)
+    if ps_seq:
+        for ps_item in ps_seq:
+            pos = _get_string(ps_item, "PatientPosition").replace("\x00", "").strip()
+            if not pos:
+                continue
+            if default_patient_position is None:
+                default_patient_position = pos
+            if hasattr(ps_item, "PatientSetupNumber"):
+                patient_setup_map[_get_int(ps_item, "PatientSetupNumber")] = pos
+    frame_of_reference_uid = _get_string(ds, "FrameOfReferenceUID").replace("\x00", "").strip() or None
+
     # Parse beams
     beams: List[Beam] = []
     beam_seq = getattr(ds, "BeamSequence", None)
     if beam_seq:
         for beam_ds in beam_seq:
-            beams.append(_parse_beam(beam_ds))
+            beams.append(_parse_beam(beam_ds, patient_setup_map, default_patient_position))
     
     # Parse fraction groups
     fraction_groups: List[FractionGroup] = []
@@ -741,6 +771,8 @@ def parse_rtplan(file_path: str) -> RTPlan:
         plan_date=None,  # Anonymized
         plan_time=None,  # Anonymized
         rt_plan_geometry="PATIENT",
+        frame_of_reference_uid=frame_of_reference_uid,
+        patient_position=default_patient_position,
         treatment_machine_name=treatment_machine,
         manufacturer=_get_string(ds, "Manufacturer") or None,
         institution_name=_anonymize_institution(_get_string(ds, "InstitutionName")),
@@ -787,15 +819,28 @@ def parse_rtstruct(file_path: str) -> dict:
         raise ValueError(f"File is not an RTSTRUCT (SOP Class: {sop_class_uid})")
     
     structures: dict = {}
+
+    # File-level Frame of Reference UID fallback
+    file_for_uid = _get_string(ds, "FrameOfReferenceUID").replace("\x00", "").strip() or None
+    if not file_for_uid and hasattr(ds, "ReferencedFrameOfReferenceSequence"):
+        for ref_for in ds.ReferencedFrameOfReferenceSequence:
+            uid = _get_string(ref_for, "FrameOfReferenceUID").replace("\x00", "").strip()
+            if uid:
+                file_for_uid = uid
+                break
     
     # Parse ReferencedRoiNumber to ROI mapping
     roi_map = {}
+    roi_for_map = {}
     if hasattr(ds, "StructureSetROISequence"):
         for roi in ds.StructureSetROISequence:
             # (3006,0022) ROI Number / (3006,0026) ROI Name
             roi_number = int(getattr(roi, "ROINumber", getattr(roi, "ReferencedROINumber", 0)))
             roi_name = str(getattr(roi, "ROIName", "") or f"ROI_{roi_number}").replace("\x00", "").strip()
             roi_map[roi_number] = roi_name or f"ROI_{roi_number}"
+            roi_uid = _get_string(roi, "ReferencedFrameOfReferenceUID").replace("\x00", "").strip()
+            if roi_uid:
+                roi_for_map[roi_number] = roi_uid
 
     
     # Parse ROI Contour Sequence
@@ -836,6 +881,7 @@ def parse_rtstruct(file_path: str) -> dict:
                     name=structure_name,
                     number=referenced_roi_num,
                     reference_roi_number=referenced_roi_num,
+                    frame_of_reference_uid=roi_for_map.get(referenced_roi_num) or file_for_uid,
                     contours=contours,
                 )
                 structures[structure_name] = structure

@@ -11,6 +11,8 @@ interface MLCApertureViewerProps {
   /** Projected target silhouette in the MLC frame (mm at isocentre) */
   targetOutline?: MultiPolygon;
   targetLabel?: string;
+  /** Area-weighted aperture centroid [x, y] in the BEV/MLC frame (mm at isocentre) */
+  apertureCentroid?: [number, number] | null;
 }
 
 export function MLCApertureViewer({
@@ -21,6 +23,7 @@ export function MLCApertureViewer({
   height = 300,
   targetOutline,
   targetLabel,
+  apertureCentroid,
 }: MLCApertureViewerProps) {
 
   const { bankA, bankB } = mlcPositions;
@@ -225,6 +228,36 @@ export function MLCApertureViewer({
           strokeWidth="0.5"
           opacity="0.2"
         />
+
+        {/* Aperture centroid marker */}
+        {apertureCentroid && (
+          <g aria-label="Aperture centroid">
+            <circle
+              cx={apertureCentroid[0]}
+              cy={apertureCentroid[1]}
+              r="2.4"
+              fill="hsl(var(--status-warning))"
+              stroke="hsl(var(--background))"
+              strokeWidth="0.9"
+            />
+            <line
+              x1={apertureCentroid[0] - 5}
+              y1={apertureCentroid[1]}
+              x2={apertureCentroid[0] + 5}
+              y2={apertureCentroid[1]}
+              stroke="hsl(var(--status-warning))"
+              strokeWidth="1.2"
+            />
+            <line
+              x1={apertureCentroid[0]}
+              y1={apertureCentroid[1] - 5}
+              x2={apertureCentroid[0]}
+              y2={apertureCentroid[1] + 5}
+              stroke="hsl(var(--status-warning))"
+              strokeWidth="1.2"
+            />
+          </g>
+        )}
       </g>
 
       {/* Axis labels (unflipped) */}
@@ -241,7 +274,7 @@ export function MLCApertureViewer({
       </text>
 
       {/* Legend */}
-      <g transform={`translate(${viewBox.minX + 10}, ${viewBox.maxY - 60})`}>
+      <g transform={`translate(${viewBox.minX + 10}, ${viewBox.maxY - (apertureCentroid ? 74 : 60)})`}>
         <rect width="12" height="12" className="fill-[hsl(var(--mlc-bank-a))]" opacity="0.85" />
         <text x="16" y="10" className="fill-foreground text-[8px]">Bank A</text>
         
@@ -261,6 +294,24 @@ export function MLCApertureViewer({
             />
             <text x="16" y="42" className="fill-foreground text-[8px]">
               {targetLabel || 'Target (BEV)'}
+            </text>
+          </>
+        )}
+
+        {apertureCentroid && (
+          <>
+            <circle
+              cx="6"
+              cy={targetOutline && targetOutline.length > 0 ? 54 : 38}
+              r="3"
+              fill="hsl(var(--status-warning))"
+            />
+            <text
+              x="16"
+              y={targetOutline && targetOutline.length > 0 ? 57 : 41}
+              className="fill-foreground text-[8px]"
+            >
+              Centroid
             </text>
           </>
         )}

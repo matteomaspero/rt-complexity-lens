@@ -9,6 +9,7 @@ Educational/research tool — not clinically validated.
 
 ## Plan Comparison
 - When an RTSTRUCT target ROI is loaded, its BEV silhouette is projected onto both Plan A and Plan B MLC apertures (normal and enlarged views) relative to each plan's own isocentre and SAD, with a >30 mm off-target warning per side.
+- Per-control-point aperture centroids (BEV X/Y and absolute DICOM patient x/y/z via IEC 61217 using isocentre, gantry, collimator, couch, and `PatientPosition`) are plotted in the Viewer (`ApertureCentroidPanel.tsx`) and compared in Plan Comparison (`CPComparisonViewer.tsx`, `ComparisonCentroidChart.tsx`) with BEV Δ, 3D absolute distance `|Δ|`, isocentre Δ (A−B), and a Frame of Reference UID (`0020,0052`) mismatch/missing warning across plans and RTSTRUCT.
 - A Beam / Arc switcher above the CP viewer (dropdown + Prev/Next, synced with the Beam Comparison table) lets you jump across IMRT fields, VMAT arcs, and unmatched beams ("only in Plan A/B"), resetting CP index to 0.
 - Shortcuts (comparison area focused): `[` / `]` previous/next beam pair · `←` / `→` CP (Shift ×10) · `Space` play/pause.
 
